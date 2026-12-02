@@ -91,11 +91,17 @@ as untyped dicts. It becomes SQLAlchemy 2.0 models and Alembic migrations (docs/
       No separate domain layer: `triage.py` and `fixes.py` already are one, with the Store as their repository.
 - [x] Startup runs `schema.upgrade` instead of `SCHEMA`, and refuses a database with the tables and no
       `alembic_version` rather than guess; production stamped at `0001` first (docs/database.md).
-- [ ] Final check: the API's JSON responses from old and new code, on a copy of production data, compared.
+- [x] Final check (2026-12-02): old (`sha-ca1ed6e7bcd4`) and new (`sha-7ee32ff523cc`) images, each on its own
+      restore of a read-only production dump, triage/email/Prometheus pointed at a closed port. Diffed
+      `/api/incidents`, `/api/incidents/{id}` for ids 1-419, `/api/runbooks`, `/api/me`, `/`, `/metrics`, `/healthz`
+      (425 responses each). Differences: only the expected ones. `related.nearby[*]` loses `total`/`close` and
+      `related.earlier[*]` loses `total` (the page reads `nearby_total`/`earlier_total`, index.html), and
+      `last_pass_timestamp_seconds`. Timestamp formatting and `repeats` are identical. Write path: the same three
+      alerts (runbook match, no runbook, restore-test), then a re-fire and two resolves, posted to both webhooks
+      gave the same responses, the same stored rows and the same failed-submit handling; after the loops ran, both
+      databases held the same incident, fix, evidence and model-turn counts. Not covered: a real model run, email
+      and an approved fix (all switched off locally).
 
-Where this stands (2026-11-21): steps 2 and 3 are on `main` but not released; production still runs `sha-ca1ed6e7bcd4`
-(the old DDL code), which ignores the `alembic_version` table the stamp added. The final check comes before the
-release. Plan: restore a read-only dump of production locally, run both images against it, and diff
-`/api/incidents`, every `/api/incidents/{id}`, `/api/runbooks` and `/metrics`. Expected differences, anything else
-is a regression: `related` rows lose their per-row `total`/`close`, timestamp formatting may differ, `repeats` comes
-from its own query. Sections 6-8 follow the release.
+Released 2026-12-02: production runs `sha-7ee32ff523cc` (controller and executor). Startup found the stamp (`0001`)
+and migrated nothing; `/metrics` counts match the old image's; no errors in either log. The first real alert on the
+new image is the check for the model, email and fix paths. Sections 6-8 are next.
