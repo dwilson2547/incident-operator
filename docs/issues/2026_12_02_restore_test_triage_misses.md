@@ -1,7 +1,8 @@
 # Restore-test failures: fix aimed at the Job, stale alerts read the exporter's pod
 
 **Date:** 2026-12-02
-**Status:** fixed; release and verification below.
+**Status:** fixed in prod 2026-12-02: image `sha-3b26b21d9a80` (fix 3b26b21, release 289c331). No stale or backup alert
+has fired on it yet; the replays below ran the same code against the live cluster.
 
 ## Symptoms
 
@@ -58,3 +59,4 @@ The weekly restore tests failed on 2026-11-29 (cause and fix in cluster-config:
 - `replay 347` (stored evidence) on qwen35-9b with the edited `backup-job-failed`: it put the failure on
   postgres-pgvector-0's /dev/shm and the fix on the server's StatefulSet in git ("not on the Job itself"), where on
   11-29 the 9B named the wrong cause. It still wrote "full" where "too small" is meant.
+- Prod, `sha-3b26b21d9a80`: both pods rolled; the triage pod logs `library: 14 runbooks, 55 operations, 0 rejected`.
