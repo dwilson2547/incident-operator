@@ -1,6 +1,6 @@
 # This instance (home cluster). Deployed by Argo from git with this file layered on values.yaml.
 image:
-  tag: sha-ca1ed6e7bcd4
+  tag: sha-7ee32ff523cc
 executor:
   enabled: true
 # Public at https://incident-operator.danwils.com, authentik sign-in: only incident-operator-admins get in, and only
