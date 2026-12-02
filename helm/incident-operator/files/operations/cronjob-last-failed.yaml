@@ -1,0 +1,11 @@
+name: cronjob-last-failed
+description: For the CronJob - its newest failed Job still on record and how many hours ago that run started (compare with cronjob-history's hours_since_last_success).
+mutating: false
+params:
+  namespace: {from: alertLabel:namespace}
+  cronjob: {from: alertLabel:cronjob}
+run:
+  kind: promql
+  queries:
+    last_failed_hours_ago: 'bottomk(1, (time() - kube_job_status_start_time{namespace="{namespace}"}) / 3600 * on(namespace, job_name) group_left() kube_job_owner{namespace="{namespace}", owner_name="{cronjob}"} and on(namespace, job_name) (kube_job_status_failed{namespace="{namespace}"} > 0))'
+budget: {maxChars: 400}

@@ -71,6 +71,7 @@ the generic one below (design §6):
 |---|---|---|
 | `pod-crashloop` | `KubePodCrashLooping` | the pod |
 | `backup-job-failed` | `PostgresBackupJobFailed`, `OffsiteBackupJobFailed`, `SecretsBackupJobFailed` | the Job |
+| `backup-stale` | `PostgresBackupStale`, `PostgresRestoreTestStale` | none (the CronJob's labels; its newest failed Job is found by owner) |
 | `nfs-client-wedge` | `NodeLoadHighCPUIdle` (new, cluster-config) | the node |
 | `scraper-failures` | `ScrapeJobFailing`, `ScrapeJobStale`, `ScrapeJobSuspended` | the ScrapeJob |
 | `deployment-rollout` | `KubeDeploymentRolloutStuck`, `KubeDeploymentReplicasMismatch` | the Deployment |

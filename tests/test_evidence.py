@@ -136,6 +136,30 @@ def test_workload_events_are_asked_for_by_the_object_kind(label, plural, kind):
                            {"fieldSelector": f"involvedObject.name=w,involvedObject.kind={kind}"})
 
 
+KSM = {"job": "kube-state-metrics", "service": "prometheus-kube-state-metrics", "container": "kube-state-metrics",
+       "instance": "10.1.194.90:8080", "endpoint": "http"}
+
+
+def test_kube_state_metrics_own_pod_is_not_read_as_the_subject():
+    """Incident 366: PostgresRestoreTestStale (a CronJob metric) carried the exporter's pod; the 404 for it in
+    postgres was taken for a missing pod. Its instance (the exporter's address) isn't looked up as a node either."""
+    k = FakeK8s({})
+    labels = {**KSM, "alertname": "PostgresRestoreTestStale", "namespace": "postgres",
+              "cronjob": "postgres-restore-test", "pod": "prometheus-kube-state-metrics-65786b6c6b-tjr54"}
+    assert collect(k, labels) == [] and k.calls == []
+
+
+def test_kube_state_metrics_pod_metric_still_reads_its_pod():
+    """kube_pod_* series name the pod they report on (KubePodCrashLooping): that pod is still the subject."""
+    k = FakeK8s({"/api/v1/namespaces/gyopart/pods/scraper-abc": POD, "/api/v1/namespaces/gyopart/events": EVENTS,
+                 "/api/v1/namespaces/gyopart/pods/scraper-abc/log?previous=false": "starting",
+                 "/api/v1/namespaces/gyopart/pods/scraper-abc/log?previous=true": "Traceback"})
+    items = collect(k, {**KSM, "alertname": "KubePodCrashLooping", "namespace": "gyopart", "pod": "scraper-abc",
+                        "container": "scraper"})
+    assert items[0].source == "pod gyopart/scraper-abc"
+    assert not any(path.startswith("/api/v1/nodes") for path, _ in k.calls)
+
+
 def test_nothing_to_collect():
     assert collect(FakeK8s({}), {"alertname": "Watchdog"}) == []
     assert "no evidence" in render([])

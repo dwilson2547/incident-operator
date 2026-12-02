@@ -37,10 +37,20 @@ class Item:
     error: str | None = None
 
 
+def exporter_labels(labels: dict[str, str]) -> bool:
+    """Whether the alert's pod label is kube-state-metrics' own pod. Its series keep the object's labels (namespace,
+    and pod/container on kube_pod_* metrics) and otherwise carry the exporter's scrape labels: a CronJob alert in
+    postgres has pod=prometheus-kube-state-metrics-..., a pod that isn't there (incident 366 read the 404 as "the
+    kube-state-metrics pod is missing"). The exporter's pod is named after its service; a pod KSM reports on isn't."""
+    svc, pod = labels.get("service"), labels.get("pod") or ""
+    return labels.get("job") == "kube-state-metrics" and bool(svc) and pod.startswith(f"{svc}-")
+
+
 def collect(k8s: K8s, labels: dict[str, str]) -> list[Item]:
     ns = labels.get("namespace") or labels.get("exported_namespace")
+    ksm = labels.get("job") == "kube-state-metrics"         # its instance label is the exporter's address, never a node
     steps: list[Callable[[], list[Item]]] = []
-    if ns and labels.get("pod"):
+    if ns and labels.get("pod") and not exporter_labels(labels):
         steps.append(lambda: for_pod(k8s, ns, labels["pod"], labels.get("container")))
     if ns and labels.get("job_name"):
         steps.append(lambda: for_job(k8s, ns, labels["job_name"]))
@@ -48,7 +58,7 @@ def collect(k8s: K8s, labels: dict[str, str]) -> list[Item]:
         if ns and labels.get(kind.lower()):
             steps.append(lambda k=kind: for_workload(k8s, ns, k, labels[k.lower()]))
     node = labels.get("node")
-    if not node and labels.get("instance"):
+    if not node and labels.get("instance") and not ksm:
         steps.append(lambda: _node_by_instance(k8s, labels["instance"]))
     elif node:
         steps.append(lambda: for_node(k8s, node))

@@ -38,8 +38,10 @@ def test_shipped_files_load_cleanly():
     assert set(lib.runbooks) == {"pod-crashloop", "backup-job-failed", "nfs-client-wedge", "scraper-failures",
                                 "deployment-rollout", "job-failed", "tower-container-cpu", "node-not-ready",
                                 "pvc-filling", "node-disk-filling", "target-down", "statefulset-rollout",
-                                "daemonset-rollout"}
+                                "daemonset-rollout", "backup-stale"}
     assert not any(r.warnings for r in lib.runbooks.values())          # all under the 800-token warning
+    for name in ("PostgresBackupStale", "PostgresRestoreTestStale"):        # no Job label: the CronJob's runs
+        assert lib.match({"alertname": name, "namespace": "postgres", "cronjob": "c"}).name == "backup-stale"
     for name in ("ScrapeJobFailing", "ScrapeJobStale", "ScrapeJobSuspended"):
         assert lib.match({"alertname": name, "scrape_job": "s", "exported_namespace": "g"}).name == "scraper-failures"
     for name, runbook in (("KubeNodeNotReady", "node-not-ready"), ("KubeNodeUnreachable", "node-not-ready"),
@@ -130,7 +132,7 @@ def test_params_come_only_from_target_labels_and_results():
     missing = r.run(lib.operations["scrape-last-run"], {"kind": "ScrapeJob", "name": "s", "namespace": "g"}, {}, {})
     assert "hasn't run" in missing.error
     job = {"kind": "Job", "name": "j", "namespace": "n"}
-    hist = r.run(lib.operations["cronjob-history"], job, {"cronjob": "c"}, {})
+    hist = r.run(lib.operations["cronjob-history"], job, {"namespace": "n", "cronjob": "c"}, {})
     assert "instance" not in hist.text and "= 20.5" in hist.text               # exporter labels dropped
 
 
@@ -147,6 +149,32 @@ def test_result_params_chain_through_earlier_operations():
     assert "status.phase: Suspended" in first.text
     second = r.run(lib.operations["scrape-last-run"], t, {}, earlier)
     assert second.error is None and "failed=1" in second.text and second.source == "Job g/site-1-1"
+
+
+def test_stale_backup_finds_the_cronjobs_last_failed_run():
+    """backup-stale has no target: the newest failed Job comes from Prometheus by owner, then is read in full."""
+    lib = load(CHART)
+
+    class Prom(FakeProm):
+        def get(self, path, params):
+            self.queries.append(params["query"])
+            return {"result": [{"metric": {"job": "kube-state-metrics", "namespace": "postgres",
+                                           "job_name": "postgres-restore-test-29932440",
+                                           "pod": "prometheus-kube-state-metrics-x"}, "value": [0, "73.5"]}]}
+    job = {"spec": {"backoffLimit": 0}, "status": {"failed": 1}}
+    k = FakeK8s({"/apis/batch/v1/namespaces/postgres/jobs/postgres-restore-test-29932440": job,
+                 "/api/v1/namespaces/postgres/events": {"items": []},
+                 "/api/v1/namespaces/postgres/pods": {"items": []}})
+    prom, earlier = Prom(), {}
+    r, labels = Runner(k, prom), {"alertname": "PostgresRestoreTestStale", "namespace": "postgres",
+                                  "cronjob": "postgres-restore-test"}
+    for name in lib.runbooks["backup-stale"].precursors:
+        earlier[name] = r.run(lib.operations[name], None, labels, earlier)
+    found = earlier["cronjob-last-failed"]
+    assert 'owner_name="postgres-restore-test"' in prom.queries[-1] and "= 73.5" in found.text
+    assert "prometheus-kube-state-metrics" not in found.text                      # the exporter's pod isn't shown
+    run = earlier["cronjob-last-failed-job"]
+    assert run.error is None and run.source == "Job postgres/postgres-restore-test-29932440" and "failed=1" in run.text
 
 
 def test_events_filtered_to_the_node():
