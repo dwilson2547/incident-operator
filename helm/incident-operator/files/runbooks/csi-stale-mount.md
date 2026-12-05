@@ -24,21 +24,22 @@ it afresh. Restarting the CSI node plugin does not help: mounts outlive it.
 - csi-stats-failures-node is now: failed_5m above 0 means still failing; 0 means it has cleared.
   other_nodes_failing_5m listing other nodes means the share itself changed on the server; each node still needs its
   own workloads rolled. csi-stats-failures-6h shows when it started.
-- csi-volume-users-node: usage_missing 1 means kubelet can't read this volume's usage: this volume is the stale one.
-  usage_missing 0 means kubelet can still read it. other_users 1 or more means other workloads on the node hold the
-  same volume.
+- csi-volume-users-node: usage_missing 1 means kubelet can't read this volume's usage while this Deployment's pods
+  use it on the node: this volume is the stale one. usage_missing 0 means it reads fine, or the Deployment has no pod
+  there any more. other_users 1 or more means other workloads on the node hold the same volume.
 - deployment-strategy: Recreate stops the old pods before the new one starts; RollingUpdate starts the new pod first.
 - namespace-failed-events, deployment-pods: a pod stuck in CreateContainerError on the node confirms it.
 
 ## Remediation
-- Propose restart-stale-volume-workload only when all four hold: failed_5m above 0, usage_missing 1, other_users 0,
-  and spec.strategy.type is Recreate. It restarts the Deployment; its pods leave the node first, so the node
-  mounts the volume afresh.
+- restart-stale-volume-workload can restart only web-workflows/web-workflows-worker. Propose it for that Deployment
+  only when all four hold: failed_5m above 0, usage_missing 1, other_users 0, and spec.strategy.type is Recreate.
+  Its pods leave the node first, so the node mounts the volume afresh.
 - If any of the four doesn't hold, the operation is none:
   - failed_5m 0: the mount has recovered or was already rolled; nothing to do.
-  - usage_missing 0: this volume isn't the stale one; say which other volume of the driver to look at.
+  - usage_missing 0: this volume isn't stale here; if failed_5m is above 0, another volume of the driver is.
   - spec.strategy.type RollingUpdate: a restart starts the new pod beside the old one, on the same stale mount.
     Escalate "change the Deployment's update strategy in its chart so old pods stop before new ones start, or cordon
     the node, delete its pods that mount the volume, and uncordon once they run elsewhere".
   - other_users 1 or more: escalate "every workload on the node that mounts the volume must leave it at once".
+  - Any other Deployment that meets the four: escalate "kubectl -n <namespace> rollout restart deployment/<name>".
 - Never suggest restarting the CSI node plugin pod: mounts outlive it.

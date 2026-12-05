@@ -443,23 +443,29 @@ WORKER = Incident(target={"kind": "Deployment", "name": "web-workflows-worker", 
 
 
 class StaleProm(Prometheus):
-    """Prometheus for the stale-mount checks: each query answers by its name's window or count, settable per test."""
+    """Prometheus for the stale-mount checks: each query answers by what it asks, settable per test."""
 
-    def __init__(self, failed_5m=32, failed_3m=6, usage_missing=1, other_users=0):
-        self.v = {"[5m]": failed_5m, "[3m]": failed_3m, "kubelet_volume_stats": usage_missing,
-                  "created_by_name!~": other_users}
+    def __init__(self, failed_5m=32, usage_missing=1, other_users=0):
+        self.failed_5m, self.usage_missing, self.other_users = failed_5m, usage_missing, other_users
         self.queries = []
 
     def get(self, path, params):
         q = params["query"]
         self.queries.append(q)
         assert "k8s-main" in q
-        if 'node!="k8s-main"' in q:                                   # other nodes: none failing
+        if 'node!="k8s-main"' in q or 'grpc_status_code="OK"' in q:   # other nodes, OK calls: none
             return {"result": []}
-        for key, val in self.v.items():
-            if key in q and 'grpc_status_code="OK"' not in q:
-                return {"result": [{"metric": {}, "value": [0, str(val)]}]}
-        return {"result": []}
+        if "kubelet_volume_stats" in q:
+            assert 'owner_name="web-workflows-worker"' in q            # this Deployment's pods, by owner
+            val = self.usage_missing
+        elif "unless on(namespace, created_by_name)" in q:
+            assert 'owner_name="web-workflows-worker"' in q
+            val = self.other_users
+        elif "[5m]" in q:
+            val = self.failed_5m
+        else:
+            return {"result": []}
+        return {"result": [{"metric": {}, "value": [0, str(val)]}]}
 
 
 def deployment(strategy="Recreate", unavailable=None):
@@ -505,9 +511,10 @@ def test_restart_pre_checks(prom, dep, why):
 
 
 @pytest.mark.parametrize("prom, dep, passes", [
-    (StaleProm(failed_3m=0), deployment(), True),
-    (StaleProm(failed_3m=2), deployment(), False),                    # the new pod is back on a stale mount
-    (StaleProm(failed_3m=0), deployment(unavailable=1), False),       # rolled, but the new pod isn't up
+    (StaleProm(usage_missing=0), deployment(), True),
+    (StaleProm(usage_missing=1), deployment(), False),                # the new pod is back on a stale mount
+    (StaleProm(usage_missing=0), deployment(unavailable=1), False),   # rolled, but the new pod isn't up
+    (StaleProm(usage_missing=0, failed_5m=9), deployment(), True),    # another volume of the driver still failing
 ])
 def test_restart_post_checks(prom, dep, passes):
     assert _restart_checks("post", prom, dep)[0] is passes

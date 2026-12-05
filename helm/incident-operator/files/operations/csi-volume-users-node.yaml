@@ -1,5 +1,5 @@
 name: csi-volume-users-node
-description: Running or pending pods on the alert's node that mount the alert's PVC, with their owners; how many aren't this Deployment's; whether kubelet has stopped reporting the volume's usage there.
+description: Running or pending pods on the alert's node that mount the alert's PVC, with their owners; how many aren't this Deployment's; whether kubelet can't read the volume's usage there while this Deployment's pods use it.
 mutating: false
 params:
   node: {from: alertLabel:node}
@@ -10,10 +10,14 @@ run:
   kind: promql
   queries:
     pods: 'max by (pod, created_by_kind, created_by_name) (kube_pod_spec_volumes_persistentvolumeclaims_info{namespace="{namespace}", persistentvolumeclaim="{pvc}"} * on(namespace, pod) group_left(created_by_kind, created_by_name) kube_pod_info{node="{node}"} and on(namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"} == 1))'
-    # Pods of other workloads on the node that use the same volume keep its mount there through a restart of this one.
-    other_users: 'count(kube_pod_spec_volumes_persistentvolumeclaims_info{namespace="{namespace}", persistentvolumeclaim="{pvc}"} * on(namespace, pod) group_left(created_by_name) kube_pod_info{node="{node}", created_by_name!~"{deployment}-[a-z0-9]+"} and on(namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"} == 1)) or vector(0)'
+    # Pods of other workloads on the node that use the same volume keep its mount there through a restart of this
+    # one. This Deployment's pods are found through their ReplicaSet's owner, not by name prefix (a Job named
+    # <deployment>-123 would match a prefix).
+    other_users: 'count((kube_pod_spec_volumes_persistentvolumeclaims_info{namespace="{namespace}", persistentvolumeclaim="{pvc}"} * on(namespace, pod) group_left(created_by_name) kube_pod_info{node="{node}"} and on(namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"} == 1)) unless on(namespace, created_by_name) label_replace(kube_replicaset_owner{namespace="{namespace}", owner_kind="Deployment", owner_name="{deployment}"}, "created_by_name", "$1", "replicaset", "(.+)")) or vector(0)'
     # kubelet stops reporting a volume's usage while it can't stat the mount (2026-12-05: tower-share's series
-    # vanished on k8s-main for the whole stale window). 1 = no usage reported while pods use it: this volume is the
-    # stale one. A flag that is 1 when something is wrong, because the 9B read a count where 0 meant stale backwards.
-    usage_missing: '(count(kubelet_volume_stats_capacity_bytes{job="kubelet", node="{node}", namespace="{namespace}", persistentvolumeclaim="{pvc}"}) or vector(0)) == bool 0'
+    # vanished on k8s-main for the whole stale window). 1 = this Deployment has a pod on the node using the volume
+    # and kubelet reports no usage for it there: this volume is the stale one. 0 = it reads fine, or this Deployment
+    # no longer has a pod there. A flag that is 1 when something is wrong, because the 9B read a count where 0 meant
+    # stale backwards.
+    usage_missing: '((count(kubelet_volume_stats_capacity_bytes{job="kubelet", node="{node}", namespace="{namespace}", persistentvolumeclaim="{pvc}"}) or vector(0)) == bool 0) * on() ((count((kube_pod_spec_volumes_persistentvolumeclaims_info{namespace="{namespace}", persistentvolumeclaim="{pvc}"} * on(namespace, pod) group_left(created_by_name) kube_pod_info{node="{node}"} and on(namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"} == 1)) and on(namespace, created_by_name) label_replace(kube_replicaset_owner{namespace="{namespace}", owner_kind="Deployment", owner_name="{deployment}"}, "created_by_name", "$1", "replicaset", "(.+)")) or vector(0)) > bool 0)'
 budget: {maxChars: 1500}

@@ -22,11 +22,12 @@ run:
   namespace: "{namespace}"
   deployments: [web-workflows-worker]     # the Deployments it may restart: its Role names exactly these
   deployment: "{deployment}"
-# The old pods are gone within about a minute (grace period), so by 4 minutes the last 3 have no failed call. A new
-# pod back on the same stale mount keeps failing them, and isn't available.
+# The old pods are gone within about a minute (grace period); by 4 minutes kubelet reads the volume's usage again on
+# the node, or no pod of the Deployment is there any more. Checked on this volume, not the node's failure count, which
+# any other stale volume of the driver there would keep up. A new pod back on the same stale mount fails both.
 post:
   settle: 240
   checks:
-    - {op: csi-stats-failures-node, expect: "failed_3m.0.value == 0"}
+    - {op: csi-volume-users-node, expect: "usage_missing.0.value == 0"}
     - {op: deployment-strategy, expect: "status.unavailableReplicas == null"}
 limits: {perTarget: 1/1h, global: 3/24h}
