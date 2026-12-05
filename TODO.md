@@ -2,6 +2,15 @@
 
 ## Next
 
+- [ ] **Stale CSI mount fix: watch its first real runs, then `auto`** (user, 2026-12-05). `restart-stale-volume-workload`
+  stays at `approve` until he has seen it work a few times on real stale mounts; then build the `auto` level (design
+  §7.1, phase 4: a proposal recorded as approved by "auto", the same pre-checks, limits, executor and post-checks)
+  and raise it in `csi-stale-mount`. Before release it was tried on five scenarios with the production model,
+  built on the 2026-12-05 event's Prometheus data at 17:05Z: it proposed the restart only when stale + Recreate, and
+  chose none when cleared, RollingUpdate, or the volume shared. The miss: when only the usage flag said "not this
+  volume" and a stuck pod said it was, it proposed anyway and the pre-check refused. No real stale mount has been
+  triaged by it yet.
+
 - [ ] **Finish the code-quality pass** (2026-11-21, docs/code-quality.md). §1-5 and §9 released 2026-12-02
   (`sha-7ee32ff523cc`) after the old/new comparison on a copy of production. Next: confirm the first real alert on it
   gets a model run and an email, then sections 6-8.

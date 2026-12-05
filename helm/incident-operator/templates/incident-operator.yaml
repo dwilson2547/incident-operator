@@ -270,6 +270,11 @@ rules:
   - apiGroups: [scrape.danwils.com]
     resources: [scrapejobs]
     verbs: [patch]
+  {{- else if eq $op.run.verb "RolloutRestart" }}
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: {{ toJson $op.run.deployments }}
+    verbs: [patch]
   {{- else }}
   {{- fail (printf "operation %s: the chart doesn't know verb %s's RBAC" $op.name $op.run.verb) }}
   {{- end }}

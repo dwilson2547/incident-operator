@@ -394,7 +394,7 @@ Postgres and performs them with a **small fixed set of verbs**:
 | Verb | Does | RBAC it needs |
 |---|---|---|
 | `DeletePods` | Delete pods matching namespace + selector + fieldSelector | `delete` on `pods` in the namespaces listed in its config |
-| `RolloutRestart` | Patch a Deployment/StatefulSet's restart annotation | `patch` on named workloads |
+| `RolloutRestart` | Patch a Deployment's restart annotation (built 2026-12-05, Deployments only) | `patch` on the Deployments the operation lists (`resourceNames`) |
 | `CreateJobFrom` | `create job --from=cronjob/<name>` (rerun a failed backup) | `create` on `jobs` + `get` on `cronjobs`, named namespaces |
 | `AnnotateScrapeJob` | Set a ScrapeJob's `run-now` or `resume` annotation; the verb allows no others | `patch` on `scrapejobs`, named namespaces |
 | `RunJob` | Run a vetted Job template from the operation (e.g. a node-local kill script) | `create` on `jobs` in the operator namespace |
@@ -706,7 +706,9 @@ After several approved runs where the post-check passed, raising it to `auto` is
    and their records are a "Fixes" table on the Runbooks page rather than their own page. `rerun-backup-job`
    (`CreateJobFrom`, `suggest`) followed the same day, for passing failures of weekly backups. `run-scrapejob-now` and
    `resume-scrapejob` (`AnnotateScrapeJob`, `approve` in the scraper runbook) followed on 2026-11-05. An incident takes
-   one fix, so several scrapers failing together need one approval each until alerts can be triaged as a group.
+   one fix, so several scrapers failing together need one approval each until alerts can be triaged as a group. `restart-stale-volume-workload` (`RolloutRestart`, `approve` in `csi-stale-mount`) followed on
+   2026-12-05, for a CSI volume whose mount on a node went stale (alert `CSIVolumeStatsFailing` in cluster-config):
+   restarting a `Recreate` Deployment empties the node of the volume's users, so the node mounts it afresh.
 4. **Auto** for operations with a record. More verbs as runbooks need them. CRDs if the formats have settled (§4.3).
 
 ## 15. Open questions

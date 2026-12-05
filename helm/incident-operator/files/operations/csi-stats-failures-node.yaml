@@ -1,0 +1,17 @@
+name: csi-stats-failures-node
+description: kubelet's volume-stats calls to the alert's CSI driver on this node now - failed in the last 3 and 5 min, OK in 5 min - and other nodes where they fail now.
+mutating: false
+params:
+  node: {from: alertLabel:node}
+  driver: {from: alertLabel:driver_name}
+run:
+  kind: promql
+  queries:
+    # kubelet calls NodeGetVolumeStats about once a minute per pod and volume; with a stale mount each call fails.
+    # `or vector(0)`: no failures is 0, not no data. Only recent windows: a 1-hour count beside them was read as
+    # "still failing" after it had cleared (9B, 2026-12-05 scenarios); the history is csi-stats-failures-6h.
+    failed_3m: 'sum(increase(csi_operations_seconds_count{job="kubelet", node="{node}", driver_name="{driver}", method_name="/csi.v1.Node/NodeGetVolumeStats", grpc_status_code!="OK"}[3m])) or vector(0)'
+    failed_5m: 'sum(increase(csi_operations_seconds_count{job="kubelet", node="{node}", driver_name="{driver}", method_name="/csi.v1.Node/NodeGetVolumeStats", grpc_status_code!="OK"}[5m])) or vector(0)'
+    ok_5m: 'sum(increase(csi_operations_seconds_count{job="kubelet", node="{node}", driver_name="{driver}", method_name="/csi.v1.Node/NodeGetVolumeStats", grpc_status_code="OK"}[5m])) or vector(0)'
+    other_nodes_failing_5m: 'sum by (node) (increase(csi_operations_seconds_count{job="kubelet", node!="", node!="{node}", driver_name="{driver}", method_name="/csi.v1.Node/NodeGetVolumeStats", grpc_status_code!="OK"}[5m])) > 0'
+budget: {maxChars: 1200}

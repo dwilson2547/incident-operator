@@ -54,7 +54,19 @@ def fix_params(op: Operation, target: dict | None, labels: dict) -> dict[str, st
     ns = fill(op.run["namespace"], params)
     if ns not in op.run["namespaces"]:
         raise ParamError(f"namespace {ns!r} isn't one this operation may act in ({', '.join(op.run['namespaces'])})")
+    if (why := _outside_deployments(op, params)):
+        raise ParamError(why)
     return params
+
+
+def _outside_deployments(op: Operation, params: dict) -> str | None:
+    """RolloutRestart may restart only the Deployments its file lists (its Role names exactly these)."""
+    if op.run["verb"] != "RolloutRestart":
+        return None
+    dep = fill(op.run["deployment"], params)
+    if dep not in op.run["deployments"]:
+        return f"deployment {dep!r} isn't one this operation may restart ({', '.join(op.run['deployments'])})"
+    return None
 
 
 def command(op: Operation, params: dict) -> str:
@@ -71,6 +83,8 @@ def command(op: Operation, params: dict) -> str:
     if run["verb"] == "AnnotateScrapeJob":
         return (f"kubectl -n {q(run['namespace'])} annotate scrapejob {q(run['name'])} "
                 f"scrape.danwils.com/{q(run['action'])}=$(date +%s) --overwrite")
+    if run["verb"] == "RolloutRestart":
+        return f"kubectl -n {q(run['namespace'])} rollout restart deployment/{q(run['deployment'])}"
     return json.dumps(run)
 
 
@@ -169,6 +183,8 @@ def valid_params(op: Operation, params: dict) -> dict[str, str]:
             raise ParamError(f"parameter {k} isn't a plain name")
     if fill(op.run["namespace"], params) not in op.run["namespaces"]:
         raise ParamError("namespace isn't one this operation may act in")
+    if (why := _outside_deployments(op, params)):
+        raise ParamError(why)
     if re.search(r"\{\w+\}", json.dumps(fill(op.run, params))):
         raise ParamError("unfilled parameter")
     return params

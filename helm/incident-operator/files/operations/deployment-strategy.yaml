@@ -1,0 +1,11 @@
+name: deployment-strategy
+description: The Deployment's update strategy (Recreate or RollingUpdate) and replica counts. unavailableReplicas is absent when every replica is available.
+mutating: false
+params:
+  namespace: {from: target.namespace}
+  deployment: {from: target.name}
+run:
+  kind: k8s-get
+  path: /apis/apps/v1/namespaces/{namespace}/deployments/{deployment}
+  fields: [spec.strategy.type, spec.replicas, status.updatedReplicas, status.availableReplicas, status.unavailableReplicas]
+budget: {maxChars: 600}

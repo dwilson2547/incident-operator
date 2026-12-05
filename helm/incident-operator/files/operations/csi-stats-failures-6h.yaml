@@ -1,0 +1,13 @@
+name: csi-stats-failures-6h
+description: Failed volume-stats calls to the alert's CSI driver on this node per 10 minutes over 6 hours - when the mount went stale, and whether it recovered.
+mutating: false
+params:
+  node: {from: alertLabel:node}
+  driver: {from: alertLabel:driver_name}
+run:
+  kind: promql-range
+  range: 6h
+  step: 10m
+  queries:
+    failed_per_10m: 'sum(increase(csi_operations_seconds_count{job="kubelet", node="{node}", driver_name="{driver}", method_name="/csi.v1.Node/NodeGetVolumeStats", grpc_status_code!="OK"}[10m])) or vector(0)'
+budget: {maxChars: 800}

@@ -40,7 +40,8 @@ PARAM_SOURCE = re.compile(r"^(target\.(name|namespace|kind)"
                           r"|alertLabel:[A-Za-z_][A-Za-z0-9_]*"
                           r"|result:[a-z0-9-]+\.[\w.]+)$")
 NAME = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-VERBS = {"DeletePods", "CreateJobFrom", "AnnotateScrapeJob"}   # executor.py; the set grows by code change (design §7.2)
+# executor.py; the set grows by code change (design §7.2)
+VERBS = {"DeletePods", "CreateJobFrom", "AnnotateScrapeJob", "RolloutRestart"}
 SCRAPEJOB_ACTIONS = ("run-now", "resume")          # the only annotations AnnotateScrapeJob may set
 AUTONOMY = ("suggest", "approve")                  # `auto` is phase 4
 # An expectation on a check's structured result: `<path> <op> <literal>`, e.g. `mount_nfs_dstate_total == 0`.
@@ -216,6 +217,14 @@ def _check_mutating(op: Operation, d: dict, params: set[str]) -> None:
             raise LoadError("AnnotateScrapeJob needs name")
         if run.get("action") not in SCRAPEJOB_ACTIONS:
             raise LoadError(f"AnnotateScrapeJob action must be one of {SCRAPEJOB_ACTIONS}")
+    elif run["verb"] == "RolloutRestart":
+        # Like namespaces: the Deployments it may restart are listed, because its Role names exactly these.
+        deps = run.get("deployments")
+        if not isinstance(deps, list) or not deps or not all(isinstance(n, str) and NAME.match(n) for n in deps):
+            raise LoadError("RolloutRestart needs deployments: the Deployments it may restart (its Role names them)")
+        dep = run.get("deployment")
+        if not isinstance(dep, str) or ("{" not in dep and dep not in deps):
+            raise LoadError("RolloutRestart deployment must be one of deployments, or a {param} checked against them")
     op.autonomy = d.get("autonomy", "suggest")
     if op.autonomy not in AUTONOMY:
         raise LoadError(f"autonomy must be one of {AUTONOMY} (auto comes later)")

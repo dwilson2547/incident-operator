@@ -38,7 +38,7 @@ def test_shipped_files_load_cleanly():
     assert set(lib.runbooks) == {"pod-crashloop", "backup-job-failed", "nfs-client-wedge", "scraper-failures",
                                 "deployment-rollout", "job-failed", "tower-container-cpu", "node-not-ready",
                                 "pvc-filling", "node-disk-filling", "target-down", "statefulset-rollout",
-                                "daemonset-rollout", "backup-stale"}
+                                "daemonset-rollout", "backup-stale", "csi-stale-mount"}
     assert not any(r.warnings for r in lib.runbooks.values())          # all under the 800-token warning
     for name in ("PostgresBackupStale", "PostgresRestoreTestStale"):        # no Job label: the CronJob's runs
         assert lib.match({"alertname": name, "namespace": "postgres", "cronjob": "c"}).name == "backup-stale"

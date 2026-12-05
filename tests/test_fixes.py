@@ -1,4 +1,5 @@
 """Phase 3: fixes (mutating operations) from proposal through approval, pre-checks, the executor and post-checks."""
+import re
 import shutil
 import subprocess
 
@@ -330,9 +331,11 @@ def test_chart_generates_rbac_from_the_fix_files():
     assert sorted((r.split("namespace: ")[1].split("\n")[0], "delete" in r, "create" in r) for r in roles) == [
         ("gyopart", False, False), ("gyopart", False, False), ("kube-system", True, False),
         ("motorcycles", False, False), ("motorcycles", False, False), ("offsite-backup", False, True),
-        ("postgres", False, True), ("secrets-backup", False, True)]
+        ("postgres", False, True), ("secrets-backup", False, True), ("web-workflows", False, False)]
     assert all("verbs: [patch]" in r and "resources: [scrapejobs]" in r
                for r in roles if "namespace: gyopart" in r or "namespace: motorcycles" in r)
+    [restart] = [r for r in roles if "namespace: web-workflows" in r]
+    assert 'resources: [deployments]\n    resourceNames: ["web-workflows-worker"]\n    verbs: [patch]' in restart
 
 
 # -- run-now and resume ------------------------------------------------------------------------------------------------
@@ -427,3 +430,116 @@ def test_executor_annotates_only_where_allowed(store):
 def _mail_text(e, inc):
     from incident_operator.notify import compose
     return compose(e.store.incident(inc.id), smtp_config(sender="a@b", to=["c@d"])).get_content()
+
+
+# -- stale CSI mount: restart the Deployment ---------------------------------------------------------------------------
+
+DEPLOY = "/apis/apps/v1/namespaces/web-workflows/deployments/web-workflows-worker"
+STALE_LABELS = {"alertname": "CSIVolumeStatsFailing", "node": "k8s-main", "driver_name": "smb.csi.k8s.io",
+                "namespace": "web-workflows", "persistentvolumeclaim": "tower-share", "owner_kind": "Deployment",
+                "owner_name": "web-workflows-worker"}
+WORKER = Incident(target={"kind": "Deployment", "name": "web-workflows-worker", "namespace": "web-workflows"},
+                  labels=STALE_LABELS)
+
+
+class StaleProm(Prometheus):
+    """Prometheus for the stale-mount checks: each query answers by its name's window or count, settable per test."""
+
+    def __init__(self, failed_5m=32, failed_3m=6, usage_missing=1, other_users=0):
+        self.v = {"[5m]": failed_5m, "[3m]": failed_3m, "kubelet_volume_stats": usage_missing,
+                  "created_by_name!~": other_users}
+        self.queries = []
+
+    def get(self, path, params):
+        q = params["query"]
+        self.queries.append(q)
+        assert "k8s-main" in q
+        if 'node!="k8s-main"' in q:                                   # other nodes: none failing
+            return {"result": []}
+        for key, val in self.v.items():
+            if key in q and 'grpc_status_code="OK"' not in q:
+                return {"result": [{"metric": {}, "value": [0, str(val)]}]}
+        return {"result": []}
+
+
+def deployment(strategy="Recreate", unavailable=None):
+    d = {"spec": {"strategy": {"type": strategy}, "replicas": 1},
+         "status": {"replicas": 1, "updatedReplicas": 1, "availableReplicas": 1 - (unavailable or 0)}}
+    if unavailable:
+        d["status"]["unavailableReplicas"] = unavailable
+    return d
+
+
+def _restart_checks(which, prom, dep):
+    lib = load(CHART)
+    op = lib.operations["restart-stale-volume-workload"]
+    return fixes.run_checks(Runner(Cluster({DEPLOY: dep}), prom), lib, op.pre if which == "pre" else op.post, WORKER)
+
+
+def test_shipped_restart_fix_loads_and_waits_for_approval():
+    lib = load(CHART)
+    op, rb = lib.operations["restart-stale-volume-workload"], lib.runbooks["csi-stale-mount"]
+    assert op.mutating and op.autonomy == "suggest" and rb.fixes == {"restart-stale-volume-workload": "approve"}
+    assert op.settle_seconds == 240 and op.limits == {"perTarget": (1, 3600), "global": (3, 86400)}
+    assert fixes.command(op, {"namespace": "web-workflows", "deployment": "web-workflows-worker"}) == \
+        "kubectl -n web-workflows rollout restart deployment/web-workflows-worker"
+    assert rb.matches(STALE_LABELS) and lib.match(STALE_LABELS) is rb
+    assert not rb.matches({**STALE_LABELS, "owner_kind": "StatefulSet"})       # no fix for other owners
+    assert fixes.fix_params(op, WORKER.target, STALE_LABELS) == \
+        {"namespace": "web-workflows", "deployment": "web-workflows-worker"}
+
+
+@pytest.mark.parametrize("prom, dep, why", [
+    (StaleProm(), deployment(), None),
+    (StaleProm(failed_5m=0), deployment(), "FAIL: csi-stats-failures-node expects failed_5m.0.value > 0"),
+    (StaleProm(usage_missing=0), deployment(), "FAIL: csi-volume-users-node expects usage_missing.0.value == 1"),
+    (StaleProm(other_users=2), deployment(), "FAIL: csi-volume-users-node expects other_users.0.value == 0"),
+    (StaleProm(), deployment("RollingUpdate"),
+     'FAIL: deployment-strategy expects spec.strategy.type == "Recreate"; spec.strategy.type = "RollingUpdate"'),
+])
+def test_restart_pre_checks(prom, dep, why):
+    ok, results, lines = _restart_checks("pre", prom, dep)
+    assert ok is (why is None)
+    assert why is None or why in "\n".join(lines)
+    assert len(results) == 3                                          # csi-volume-users-node runs once for two
+
+
+@pytest.mark.parametrize("prom, dep, passes", [
+    (StaleProm(failed_3m=0), deployment(), True),
+    (StaleProm(failed_3m=2), deployment(), False),                    # the new pod is back on a stale mount
+    (StaleProm(failed_3m=0), deployment(unavailable=1), False),       # rolled, but the new pod isn't up
+])
+def test_restart_post_checks(prom, dep, passes):
+    assert _restart_checks("post", prom, dep)[0] is passes
+
+
+def test_restart_refused_for_a_deployment_the_file_does_not_list():
+    op = load(CHART).operations["restart-stale-volume-workload"]
+    other = {"kind": "Deployment", "name": "web-workflows-api", "namespace": "web-workflows"}
+    with pytest.raises(fixes.ParamError, match="isn't one this operation may restart"):
+        fixes.fix_params(op, other, STALE_LABELS)
+    with pytest.raises(fixes.ParamError, match="namespace"):
+        fixes.fix_params(op, {**other, "name": "web-workflows-worker", "namespace": "photo-dump"}, STALE_LABELS)
+
+
+@needs_pg
+def test_executor_restarts_only_the_listed_deployment(store):
+    lib = Library(None, str(CHART / "operations"))
+    lib.refresh()
+    op = lib.operations["restart-stale-volume-workload"]
+    inc_id, _ = store.record_firing(alert("c1", **STALE_LABELS))
+    k8s = Cluster({})
+    rid = store.add_op_run(inc_id, op.name, op.rev, {"namespace": "web-workflows", "deployment": "web-workflows-api"},
+                           "approve", FixStatus.READY)
+    executor.step(store, lib, k8s)
+    assert op_run(store, rid).status == "failed" and not k8s.patched
+    rid = store.add_op_run(inc_id, op.name, op.rev,
+                           {"namespace": "web-workflows", "deployment": "web-workflows-worker"}, "approve",
+                           FixStatus.READY)
+    executor.step(store, lib, k8s)
+    r = op_run(store, rid)
+    assert r.status == "settling" and r.result.startswith("restarted deployment web-workflows/web-workflows-worker")
+    [(path, body)] = k8s.patched
+    ann = body["spec"]["template"]["metadata"]["annotations"]
+    assert path == DEPLOY and ann["incident-operator/fix-run"] == str(rid)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", ann["kubectl.kubernetes.io/restartedAt"])

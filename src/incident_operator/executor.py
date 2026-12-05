@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import UTC, datetime
 
 from . import db
 from .fixes import valid_params
@@ -73,6 +74,20 @@ def annotate_scrapejob(k8s: K8s, run: dict, run_id: int) -> str:
     return f"annotated scrapejob {ns}/{name} with {key}"
 
 
+def rollout_restart(k8s: K8s, run: dict, run_id: int) -> str:
+    """What `kubectl rollout restart deployment/<name>` does: a new pod-template annotation, so the Deployment rolls
+    its pods by its own strategy. Argo CD's diff ignores a field its manifest doesn't set (checked 2026-12-05 on
+    web-workflows), so it doesn't undo it."""
+    ns, name = run["namespace"], run["deployment"]
+    if name not in run["deployments"]:            # valid_params checked it; the verb checks again before acting
+        raise RuntimeError(f"deployment {name} isn't one this operation may restart")
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    k8s.patch(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}",
+              {"spec": {"template": {"metadata": {"annotations": {
+                  "kubectl.kubernetes.io/restartedAt": now, "incident-operator/fix-run": str(run_id)}}}}})
+    return f"restarted deployment {ns}/{name} (restartedAt {now})"
+
+
 def perform(k8s: K8s, op: Operation, params: dict, run_id: int) -> str:
     run = fill(op.run, valid_params(op, params))
     if run["verb"] == "DeletePods":
@@ -81,6 +96,8 @@ def perform(k8s: K8s, op: Operation, params: dict, run_id: int) -> str:
         return create_job_from(k8s, run, run_id)
     if run["verb"] == "AnnotateScrapeJob":
         return annotate_scrapejob(k8s, run, run_id)
+    if run["verb"] == "RolloutRestart":
+        return rollout_restart(k8s, run, run_id)
     raise RuntimeError(f"unknown verb {run['verb']}")
 
 

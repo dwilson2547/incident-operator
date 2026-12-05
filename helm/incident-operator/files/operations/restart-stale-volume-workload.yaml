@@ -1,0 +1,32 @@
+name: restart-stale-volume-workload
+description: Restart the Deployment, like kubectl rollout restart. It is Recreate, so its pods leave the node before the new one starts and the node mounts the volume afresh.
+mutating: true
+autonomy: suggest                 # the csi-stale-mount runbook raises it to approve
+params:
+  namespace: {from: target.namespace}
+  deployment: {from: target.name}
+# A node unmounts a CSI volume's stage only once no pod there uses it; the next pod mounts it afresh. A Recreate
+# rollout gets there (2026-12-05, web-workflows-worker: NodeUnstageVolume 17:14:42, a fresh NodeStageVolume a second
+# later). Under RollingUpdate the old pod holds the stale mount while the new one starts beside it and gets a stale
+# bind of it, so the restart changes nothing; neither does deleting the pod, whose replacement is created at once.
+# Checked in code rather than left to the model: still failing now, this volume is the one kubelet can't stat, the
+# Deployment is Recreate, and no other workload on the node holds the same volume.
+pre:
+  - {op: csi-stats-failures-node, expect: "failed_5m.0.value > 0"}
+  - {op: csi-volume-users-node, expect: "usage_missing.0.value == 1"}
+  - {op: csi-volume-users-node, expect: "other_users.0.value == 0"}
+  - {op: deployment-strategy, expect: "spec.strategy.type == \"Recreate\""}
+run:
+  verb: RolloutRestart
+  namespaces: [web-workflows]
+  namespace: "{namespace}"
+  deployments: [web-workflows-worker]     # the Deployments it may restart: its Role names exactly these
+  deployment: "{deployment}"
+# The old pods are gone within about a minute (grace period), so by 4 minutes the last 3 have no failed call. A new
+# pod back on the same stale mount keeps failing them, and isn't available.
+post:
+  settle: 240
+  checks:
+    - {op: csi-stats-failures-node, expect: "failed_3m.0.value == 0"}
+    - {op: deployment-strategy, expect: "status.unavailableReplicas == null"}
+limits: {perTarget: 1/1h, global: 3/24h}
