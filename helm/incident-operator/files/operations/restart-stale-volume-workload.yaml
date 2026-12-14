@@ -18,7 +18,7 @@ pre:
   - {op: deployment-strategy, expect: "spec.strategy.type == \"Recreate\""}
 run:
   verb: RolloutRestart
-  namespaces: [web-workflows]
+  namespaces: [private]        # the private container projects run there (moved from the web-workflows ns, 2026-12-14)
   namespace: "{namespace}"
   deployments: [web-workflows-worker]     # the Deployments it may restart: its Role names exactly these
   deployment: "{deployment}"

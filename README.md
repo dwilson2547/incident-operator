@@ -42,7 +42,7 @@ operations: [tower-load, {restart-csi-nfs-node: {autonomy: approve}}]    # in th
 |---|---|---|---|---|
 | `restart-csi-nfs-node` | delete the node's `csi-nfs-node` pod | stuck `mount.nfs` older than 10 min, children of the CSI pod; only this node wedged; Tower under 1.0 load per core | no stuck `mount.nfs`; DaemonSet fully available | `suggest`, `approve` in `nfs-client-wedge` |
 | `rerun-backup-job` | a Job from the backup CronJob (postgres, offsite-backup, secrets-backup) | no run active; not suspended; the failed Job wasn't OOMKilled or past its deadline | (90 s) a Job of the CronJob started; the backup alerts judge the result | `suggest` in `backup-job-failed` |
-| `restart-stale-volume-workload` | restart a Deployment (`web-workflows/web-workflows-worker`) so its node mounts a stale CSI volume afresh | volume-stats calls still failing on the node; kubelet reports no usage for this volume there; no other workload on the node uses it; the Deployment is `Recreate` | (240 s) no failed call in the last 3 min; every replica available | `suggest`, `approve` in `csi-stale-mount` |
+| `restart-stale-volume-workload` | restart a Deployment (`private/web-workflows-worker`) so its node mounts a stale CSI volume afresh | volume-stats calls still failing on the node; kubelet reports no usage for this volume there; no other workload on the node uses it; the Deployment is `Recreate` | (240 s) no failed call in the last 3 min; every replica available | `suggest`, `approve` in `csi-stale-mount` |
 
 Checks are `<path> <op> <literal>` on a read-only operation's structured result (`==`, `!=`, `>`, `>=`, `<`, `<=`;
 numbers, `true`, `false`, `null`, `"text"`; strict, so `1` is not `true`).

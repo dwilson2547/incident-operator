@@ -9,7 +9,7 @@ target: {kind: Deployment, name: owner_name, namespace: namespace}
 precursors: [csi-stats-failures-node, csi-volume-users-node, deployment-strategy]
 operations: [csi-stats-failures-6h, deployment-pods, deployment-status, namespace-failed-events, node-failedmount-events, {restart-stale-volume-workload: {autonomy: approve}}]
 sourceDocs:
-  - web-scrapers/web-workflows/docs/issues/2026_12_05_tower_share_stale_mount_blocks_worker_rollout.md
+  - private container repo: web-workflows/docs/issues/2026_12_05_tower_share_stale_mount_blocks_worker_rollout.md
 ---
 
 ## What this looks like
@@ -31,7 +31,7 @@ it afresh. Restarting the CSI node plugin does not help: mounts outlive it.
 - namespace-failed-events, deployment-pods: a pod stuck in CreateContainerError on the node confirms it.
 
 ## Remediation
-- restart-stale-volume-workload can restart only web-workflows/web-workflows-worker. Propose it for that Deployment
+- restart-stale-volume-workload can restart only private/web-workflows-worker. Propose it for that Deployment
   only when all four hold: failed_5m above 0, usage_missing 1, other_users 0, and spec.strategy.type is Recreate.
   Its pods leave the node first, so the node mounts the volume afresh.
 - If any of the four doesn't hold, the operation is none:
