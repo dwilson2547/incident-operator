@@ -421,7 +421,7 @@ as "kill stale mount helpers" is a `RunJob` with a pinned image and a fixed comm
 
 - **Dedup:** one open incident per Alertmanager fingerprint. Re-sends update `last_seen`. A resolved alert marks
   the incident `alert_resolved`. Closing it is separate (a human, or a passing post-check).
-- **Still firing?** (built 2026-12-29) The webhook can't say: an alert silenced in Alertmanager stops notifying and
+- **Still firing?** (built 2026-12-28) The webhook can't say: an alert silenced in Alertmanager stops notifying and
   never sends its resolve, and a resolve can be missed. The operator reads Alertmanager's alert list (API v2) every
   minute and records on each open incident `alert_state`: `firing`, `muted` (suppressed there) or `gone` (not in the
   list, which drops an alert once it resolves), with `alert_state_since`. An incident `gone` for 30 minutes is closed

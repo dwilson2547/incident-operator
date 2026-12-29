@@ -21,7 +21,7 @@ enums in `states.py`. A new enum value changes a CHECK constraint, so it needs a
 ## Going back to an older image
 
 An image refuses to start against a database that has a revision it doesn't know (`CommandError: Can't locate
-revision identified by '0002'`, checked 2026-12-29 by starting without the `0002` file). So before deploying an image
+revision identified by '0002'`, checked 2026-12-28 by starting without the `0002` file). So before deploying an image
 from before a migration, downgrade with the newer image, e.g. to `0001`:
 
     python -c 'import os; from alembic import command; from incident_operator import schema

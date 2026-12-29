@@ -11,6 +11,11 @@
   volume" and a stuck pod said it was, it proposed anyway and the pre-check refused. No real stale mount has been
   triaged by it yet.
 
+- [ ] **CI skips chart-only pushes, but the tests read the chart** (found 2026-12-28 by claude, not asked for).
+  `ci.yml` ignores `helm/**`, and `tests/test_fixes.py` loads the fix files from `helm/incident-operator/`. A
+  chart-only commit changed a fix's namespace and four tests failed on `main` from then on, unseen until the next code
+  push (fixed in `b2daa4e`). Run the tests for `helm/**` changes too; only the image build needs the path filter.
+
 - [ ] **Close a fix proposal when its alert resolves** (found 2026-12-28 by claude, not asked for). A `proposed` fix
   stays `proposed` after its incident's alert has resolved: on 2026-12-28 seven of the eight
   `restart-stale-volume-workload` proposals were on resolved incidents (runs 18, 19, 24, 25, 30, 31, 38), still
