@@ -21,6 +21,13 @@ class IncidentStatus(StrEnum):
     RERUN = "rerun"                      # someone asked for a new answer, with a model they picked
 
 
+class AlertState(StrEnum):
+    """What Alertmanager's own alert list last said about an open incident's alert (alerts.py)."""
+    FIRING = "firing"                    # listed, and Alertmanager notifies for it
+    MUTED = "muted"                      # listed, but silenced or inhibited there: no notifications
+    GONE = "gone"                        # not listed any more: it stopped firing
+
+
 class FixStatus(StrEnum):
     """An op_runs row: a proposed fix, from proposal to its post-check (design §7)."""
     SUGGESTED = "suggested"              # autonomy suggest: shown, never run

@@ -4,6 +4,10 @@ Phase 1 lifecycle: `new` (alert received) -> `triaging` (evidence collected, job
 `triage_failed`; independently, the alert can resolve (`alert_resolved_at`). One open incident per Alertmanager
 fingerprint: re-sends update `last_seen`, a resolve closes it, and the next firing opens a new one.
 
+While an incident is open, `alert_state` holds what Alertmanager's own alert list says about its alert (firing, muted
+there, or gone from it), read by alerts.Watch: the webhook alone can't tell a silenced alert or a missed resolve notice
+from one that still fires. The page lists firing incidents first, then muted ones (list_incidents).
+
 Two brakes keep a noisy alert from turning into a pile of identical reports (triage.Engine.start_new):
 - `repeat`: an incident whose problem key (problem_key()) was triaged within the repeat window is not triaged or
   mailed again; it points at that incident (`repeat_of`). Catches flapping and per-run names (CronJob runs, pods).
@@ -22,14 +26,28 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypedDict, Unpack
 
-from sqlalchemy import Boolean, ColumnElement, create_engine, func, literal_column, select, text, update
+from sqlalchemy import (
+    Boolean,
+    ColumnElement,
+    and_,
+    case,
+    create_engine,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+    true,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session, selectinload, sessionmaker
+from sqlalchemy.orm import Session, aliased, selectinload, sessionmaker
 
 from . import schema
 from .models import Evidence, Incident, LibraryLastGood, ModelTurn, OpRun
@@ -42,6 +60,7 @@ from .states import (
     SENT_TO_MODEL,
     UNDER_WAY,
     WAITING,
+    AlertState,
     FixStatus,
     IncidentStatus,
     Trigger,
@@ -144,6 +163,23 @@ class Related(TypedDict):
     earlier_total: int
 
 
+@dataclass
+class AlertChanges:
+    """Store.reconcile_alerts: what a read of Alertmanager's alert list changed."""
+    # (id, alertname, state before, state now) for each incident whose state changed
+    moved: list[tuple[int, str, AlertState | None, AlertState]] = field(default_factory=list)
+    closed: list[tuple[int, str]] = field(default_factory=list)       # (id, alertname), closed with no resolve notice
+
+
+def _alert_is(inc: Any, state: AlertState) -> ColumnElement[bool]:
+    """`inc` (Incident or an alias of it) is open and Alertmanager lists its alert in this state. An open incident it
+    hasn't been asked about yet counts as firing: that is what the webhook that opened it said."""
+    in_state = inc.alert_state == state
+    if state is AlertState.FIRING:
+        in_state = or_(in_state, inc.alert_state.is_(None))
+    return and_(inc.alert_resolved_at.is_(None), in_state)
+
+
 RELATED_WINDOW_SECONDS = 3600     # other alerts this close count as "around" this one
 RELATED_CLOSE_SECONDS = 600       # counted apart: alerts fired by one cause tend to land within minutes
 _AT = "coalesce(starts_at, first_seen)"
@@ -170,6 +206,11 @@ class Store:
         """Bring the database up to the models (migrations/); schema.upgrade says when it refuses."""
         schema.upgrade(self.engine)
 
+    def now(self) -> datetime:
+        """The database's clock, which every timestamp here is on."""
+        with self.session() as s:
+            return s.execute(select(func.now())).scalar_one()
+
     # -- intake --------------------------------------------------------------------------------------------------------
 
     def record_firing(self, alert: dict) -> tuple[int, bool]:
@@ -193,7 +234,40 @@ class Store:
         with self.session() as s:
             return s.scalar(update(Incident)
                             .where(Incident.fingerprint == alert["fingerprint"], Incident.alert_resolved_at.is_(None))
-                            .values(alert_resolved_at=func.now(), last_seen=func.now()).returning(Incident.id))
+                            .values(alert_resolved_at=func.now(), last_seen=func.now(), alert_state=None,
+                                    alert_state_since=None).returning(Incident.id))
+
+    def reconcile_alerts(self, states: Mapping[str, AlertState], asked_at: datetime,
+                         gone_after_seconds: int) -> AlertChanges:
+        """Bring open incidents in line with Alertmanager's alert list (alerts.Alertmanager.alert_states), read after
+        `asked_at` (Store.now()).
+
+        An open incident takes its alert's state from the list, or `gone` when the list doesn't have it, with
+        `alert_state_since` set when the state changes. One that has been `gone` for over `gone_after_seconds` is
+        closed as of when it went: no resolve notice came for it. An incident the webhook touched after `asked_at` is
+        left alone when the list lacks it, since that notice is newer than the list."""
+        changes = AlertChanges()
+        with self.session() as s:
+            still_open = Incident.alert_resolved_at.is_(None)
+            before_the_list = Incident.last_seen < asked_at
+            for inc_id, alertname, fingerprint, was in s.execute(
+                    select(Incident.id, Incident.alertname, Incident.fingerprint, Incident.alert_state)
+                    .where(still_open).order_by(Incident.id)).all():
+                now = states.get(fingerprint, AlertState.GONE)
+                if now == was:
+                    continue
+                # The row may have changed since it was read (a resolve, a re-send): the conditions are checked again.
+                moved = s.scalar(update(Incident).where(
+                    Incident.id == inc_id, still_open, *([before_the_list] if now is AlertState.GONE else []))
+                    .values(alert_state=now, alert_state_since=func.now()).returning(Incident.id))
+                if moved is not None:
+                    changes.moved.append((inc_id, alertname, was, now))
+            closed = s.execute(update(Incident).where(
+                still_open, before_the_list, Incident.alert_state == AlertState.GONE,
+                Incident.alert_state_since < _ago(gone_after_seconds))
+                .values(alert_resolved_at=Incident.alert_state_since).returning(Incident.id, Incident.alertname))
+            changes.closed = [(inc_id, alertname) for inc_id, alertname in closed]
+        return changes
 
     # -- triage --------------------------------------------------------------------------------------------------------
 
@@ -423,24 +497,35 @@ class Store:
     # -- reading (UI) --------------------------------------------------------------------------------------------------
 
     def list_incidents(self, limit: int = 200) -> list[dict[str, Any]]:
+        """The page's list: incidents whose alert still fires, then those muted in Alertmanager, then the rest; newest
+        first within each. `live` says which of the three a row is in ("firing", "muted" or None).
+
+        Repeats are folded under the incident they repeat, so a row counts as firing (or muted) when it or any of its
+        repeats is: an answered incident that resolved can have a repeat that still fires."""
+        repeat = aliased(Incident, name="repeat")
+        r = (select(func.count().label("n"),
+                    func.count().filter(_alert_is(repeat, AlertState.FIRING)).label("firing"),
+                    func.count().filter(_alert_is(repeat, AlertState.MUTED)).label("muted"),
+                    func.max(repeat.first_seen).label("last"))
+             .where(repeat.repeat_of == Incident.id).lateral("r"))
+        firing = or_(_alert_is(Incident, AlertState.FIRING), r.c.firing > 0)
+        muted = or_(_alert_is(Incident, AlertState.MUTED), r.c.muted > 0)
+        fix_status = (select(OpRun.status).where(OpRun.incident_id == Incident.id).order_by(OpRun.id.desc()).limit(1)
+                      .scalar_subquery())
+        q = (select(Incident.id, Incident.fingerprint, Incident.alertname, Incident.severity, Incident.labels,
+                    Incident.status, Incident.runbook, Incident.first_seen, Incident.last_seen,
+                    Incident.alert_resolved_at, Incident.alert_state, Incident.alert_state_since,
+                    Incident.analysis_model, Incident.analysis_worker, Incident.notified_at,
+                    func.left(Incident.analysis, 300).label("analysis_preview"), fix_status.label("fix_status"),
+                    r.c.n.label("repeats"), r.c.firing.label("repeats_firing"), r.c.muted.label("repeats_muted"),
+                    r.c.last.label("last_repeat"),
+                    case((firing, AlertState.FIRING.value), (muted, AlertState.MUTED.value)).label("live"))
+             .select_from(Incident).join(r, true())                  # one row of counts per incident, never none
+             .where(Incident.status != IncidentStatus.REPEAT)
+             .order_by(case((firing, 0), (muted, 1), else_=2), func.greatest(Incident.first_seen, r.c.last).desc())
+             .limit(limit))
         with self.session() as s:
-            return [dict(r) for r in s.execute(text(
-                """
-                SELECT i.id, i.fingerprint, i.alertname, i.severity, i.labels, i.status, i.runbook, i.first_seen,
-                       i.last_seen, i.alert_resolved_at, i.analysis_model, i.analysis_worker, i.notified_at,
-                       left(i.analysis, 300) AS analysis_preview,
-                       (SELECT status FROM op_runs o WHERE o.incident_id = i.id ORDER BY o.id DESC LIMIT 1)
-                           AS fix_status,
-                       r.n AS repeats, r.open AS repeats_open, r.last AS last_repeat
-                FROM incidents i
-                LEFT JOIN LATERAL (
-                    SELECT count(*) AS n, count(*) FILTER (WHERE alert_resolved_at IS NULL) AS open,
-                           max(first_seen) AS last
-                    FROM incidents WHERE repeat_of = i.id
-                ) r ON true
-                WHERE i.status <> :repeat                      -- shown folded under the incident they repeat
-                ORDER BY greatest(i.first_seen, r.last) DESC LIMIT :limit
-                """), {"repeat": IncidentStatus.REPEAT.value, "limit": limit}).mappings()]
+            return [dict(row) for row in s.execute(q).mappings()]
 
     def incident(self, incident_id: int) -> Incident:
         """get_incident for an id the caller just read from the database: a missing one is a bug, not a 404."""

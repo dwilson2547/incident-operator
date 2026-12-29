@@ -44,6 +44,16 @@ triage:
 # Read-only queries from runbook operations (promql / promql-range).
 prometheusUrl: http://prometheus-kube-prometheus-prometheus.monitoring.svc:9090
 
+# Alertmanager's own alert list (API v2, read-only), read to tell which open incidents still fire, are muted there
+# (silenced or inhibited) or are gone. The webhook alone can't: a silenced alert never sends a resolve.
+alertmanager:
+  url: http://prometheus-kube-prometheus-alertmanager.monitoring.svc:9093   # empty: not read; no resolve = firing
+  pollSeconds: 60
+  # An alert out of the list for this long closes its incident without a resolve notice. Longer than Alertmanager's
+  # group_interval (10m in cluster-config), so its own notice normally comes first; it also covers a restarted
+  # Alertmanager, whose list is empty until Prometheus sends its alerts again.
+  goneAfterSeconds: 1800
+
 smtp:
   host: smtp.gmail.com
   port: 587

@@ -32,7 +32,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-from .states import UNDER_WAY, FixStatus, IncidentStatus, Session, Trigger, TurnStatus
+from .states import UNDER_WAY, AlertState, FixStatus, IncidentStatus, Session, Trigger, TurnStatus
 
 
 class EnumText[E: StrEnum](TypeDecorator[E]):
@@ -101,6 +101,11 @@ class Incident(Base):
     rerun_model: Mapped[str | None]
     rerun_by: Mapped[str | None]
     earlier_attempts: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))  # answers a re-run replaced
+    # Alertmanager's own word on the alert, read from its API while the incident is open (alerts.py), and when that
+    # word last changed. NULL: not read yet, or the incident was closed by Alertmanager's resolve notice. `gone` on a
+    # resolved row: no notice came, and the operator closed it after the alert stayed gone (Store.reconcile_alerts).
+    alert_state: Mapped[AlertState | None] = mapped_column(EnumText(AlertState))
+    alert_state_since: Mapped[datetime | None]
 
     # Loaded only when asked for (db.get_incident): evidence and turns are large, and most reads don't need them.
     evidence: Mapped[list[Evidence]] = relationship(order_by="Evidence.id", lazy="raise", passive_deletes=True)
@@ -109,6 +114,7 @@ class Incident(Base):
 
     __table_args__ = (
         CheckConstraint(_one_of("status", IncidentStatus), name="incidents_status_check"),
+        CheckConstraint(_one_of("alert_state", AlertState), name="incidents_alert_state_check"),
         # One open incident per fingerprint.
         Index("incidents_open_fingerprint", "fingerprint", unique=True,
               postgresql_where=text("alert_resolved_at IS NULL")),

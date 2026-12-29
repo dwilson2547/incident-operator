@@ -18,7 +18,7 @@ import threading
 
 import uvicorn
 
-from . import db
+from . import alerts, db
 from .app import UiSettings, create_ui_app, create_webhook_app
 from .k8s import K8s
 from .library import Library
@@ -48,6 +48,7 @@ def main() -> None:
     runbooks_dir, operations_dir = env.str("RUNBOOKS_DIR"), env.str("OPERATIONS_DIR")
     ui_port, hook_port = env.int("UI_PORT"), env.int("WEBHOOK_PORT")
     cfg, smtp, ui = Config.from_env(env), SmtpConfig.from_env(env), UiSettings.from_env(env)
+    am = alerts.Config.from_env(env)
     # In the cluster: the service account. Locally: KUBE_API_URL, e.g. `kubectl proxy` at http://127.0.0.1:8001.
     k8s = None if env.optional("EVIDENCE") == "off" else K8s.from_env()
     runner = Runner.from_env(k8s, env)
@@ -55,17 +56,19 @@ def main() -> None:
 
     logging.basicConfig(level=log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    log.info("triage: %s, fallback %s after %ss; email %s", cfg.model, cfg.fallback, cfg.fallback_after_seconds,
-             f"to {', '.join(smtp.to)}" if smtp.usable else "off")
+    log.info("triage: %s, fallback %s after %ss; email %s; Alertmanager's alert list %s", cfg.model, cfg.fallback,
+             cfg.fallback_after_seconds, f"to {', '.join(smtp.to)}" if smtp.usable else "off",
+             f"read every {am.poll_seconds}s from {am.url}" if am.url else "not read")
     store = db.Store(url)                         # one pool for the engine thread and both servers
     store.migrate()
     library = Library(runbooks_dir, operations_dir, store=db.LastGood(store))
     library.refresh()
+    watch = alerts.Watch(store, alerts.Alertmanager(am.url), am) if am.url else None
     engine = Engine(store, cfg, k8s, GpuScheduler(cfg), Notifier(smtp) if smtp.usable else None, runner,
-                    library=library)
+                    library=library, alerts=watch)
     threading.Thread(target=engine.run_forever, name="triage", daemon=True).start()
 
-    servers = [_Server(uvicorn.Config(create_ui_app(store, ui, library), host="0.0.0.0", port=ui_port,
+    servers = [_Server(uvicorn.Config(create_ui_app(store, ui, library, watch), host="0.0.0.0", port=ui_port,
                                       log_level="warning")),
                _Server(uvicorn.Config(create_webhook_app(store, engine), host="0.0.0.0", port=hook_port,
                                       log_level="warning"))]

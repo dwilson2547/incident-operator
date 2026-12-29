@@ -26,6 +26,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from pydantic import BaseModel
 
 from . import __version__, db, investigate, oidc
+from .alerts import Watch
 from .library import Library
 from .models import Incident
 from .settings import Env
@@ -195,7 +196,9 @@ def _add_signin(app: FastAPI, settings: UiSettings) -> Callable[[Request], dict 
     return current_user
 
 
-def create_ui_app(store: db.Store, settings: UiSettings, library: Library | None = None) -> FastAPI:
+def create_ui_app(store: db.Store, settings: UiSettings, library: Library | None = None,
+                  alerts: Watch | None = None) -> FastAPI:
+    """`alerts` is the reader of Alertmanager's alert list (None: off): the list says how fresh its states are."""
     app = _base_app("incident-operator")
     page = files("incident_operator").joinpath("static/index.html").read_text()
     current_user = _add_signin(app, settings)
@@ -218,7 +221,8 @@ def create_ui_app(store: db.Store, settings: UiSettings, library: Library | None
     @app.get("/api/incidents")
     def incidents():
         return {"incidents": store.list_incidents(),
-                "needs_runbook": store.needs_runbook(library.covers if library else None)}
+                "needs_runbook": store.needs_runbook(library.covers if library else None),
+                "alertmanager": alerts.status() if alerts else None}
 
     @app.get("/api/incidents/{incident_id}")
     def incident(incident_id: int):

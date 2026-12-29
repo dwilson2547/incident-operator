@@ -137,6 +137,9 @@ spec:
             - {name: RUNBOOKS_DIR, value: /etc/incident-operator/runbooks}
             - {name: OPERATIONS_DIR, value: /etc/incident-operator/operations}
             - {name: PROMETHEUS_URL, value: {{ .Values.prometheusUrl | quote }}}
+            - {name: ALERTMANAGER_URL, value: {{ .Values.alertmanager.url | quote }}}
+            - {name: ALERTMANAGER_POLL_SECONDS, value: {{ .Values.alertmanager.pollSeconds | quote }}}
+            - {name: ALERTMANAGER_GONE_AFTER_SECONDS, value: {{ .Values.alertmanager.goneAfterSeconds | quote }}}
             - {name: PROBE_NAMESPACE, value: {{ .Release.Namespace | quote }}}
             - {name: PROBE_IMAGE, value: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"}
             - {name: TRIAGE_INVESTIGATE_MAX_NEW_TOKENS, value: {{ .Values.triage.investigateMaxNewTokens | quote }}}

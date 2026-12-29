@@ -50,6 +50,10 @@ nav a { color: var(--text-2); padding: 4px 8px; border-radius: 6px; } nav a.on {
 .sev-critical { --c: var(--critical); } .sev-warning { --c: var(--warning); }
 .preview { color: var(--text-2); max-width: 0; width: 100%; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty { padding: 28px; text-align: center; color: var(--muted); }
+tr.group td { background: var(--surface-2); color: var(--text-2); font-size: 12px; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase; padding: 5px 10px; }
+tr.group .n { font-weight: 400; letter-spacing: 0; text-transform: none; margin-left: 6px; color: var(--muted); }
+.amnote { margin: 0; padding: 7px 10px; font-size: 12px; border-bottom: 1px solid var(--border); }
 .banner { background: color-mix(in srgb, var(--critical) 18%, var(--surface)); border: 1px solid var(--critical);
   padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; }
 .hidden { display: none !important; }
@@ -146,15 +150,35 @@ async function refresh() {
   }
 }
 
-function renderList(d) {
-  $("#incidents").innerHTML = d.incidents.length ? `<table><thead><tr><th>When</th><th>Alert</th><th>Target</th><th>Status</th><th>Answered by</th><th>Suggestion</th></tr></thead><tbody>
-    ${d.incidents.map(i => `<tr class="click" data-id="${i.id}">
-      <td title="${esc(clock(i.first_seen))}" style="white-space:nowrap">${ago(i.first_seen)}${i.alert_resolved_at ? `<div class="muted" style="font-size:12px">resolved</div>` : ""}${i.repeats ? `<div class="muted" style="font-size:12px;white-space:normal;min-width:110px" title="Fired again ${i.repeats}× since; not triaged again">+${i.repeats} repeat${i.repeats > 1 ? "s" : ""}, last ${ago(i.last_repeat)}${i.repeats_open ? " (firing)" : ""}</div>` : ""}</td>
+// Which incidents still fire comes from Alertmanager's own alert list (d.alertmanager says how fresh that is), not
+// from whether a resolve notice arrived: a silenced alert never sends one.
+const GROUPS = [["firing", "Still firing"], ["muted", "Muted in Alertmanager"], [null, "No longer firing"]];
+function alertmanagerNote(am) {
+  if (!am) return `<p class="amnote muted">Alertmanager's alert list isn't read here: an incident counts as firing until its resolve notice arrives.</p>`;
+  if (am.error) return `<p class="amnote err">Alertmanager's alert list can't be read (${esc(am.error)}). Firing and muted are as of ${am.read_at ? esc(clock(am.read_at)) : "the webhook's last word"}.</p>`;
+  return `<p class="amnote muted">${am.read_at ? `Firing and muted as Alertmanager lists them, read ${ago(am.read_at)}.` : "Alertmanager's alert list hasn't been read yet."}</p>`;
+}
+// What Alertmanager says about this incident's own alert, under its time in the list.
+function alertLine(i) {
+  if (i.alert_resolved_at) return i.alert_state === "gone" ? `<span title="No resolve notice came: closed after the alert stayed out of Alertmanager's list">resolved, no notice</span>` : "resolved";
+  if (i.alert_state === "muted") return `muted ${ago(i.alert_state_since)}`;
+  if (i.alert_state === "gone") return `<span title="Out of Alertmanager's list; its resolve notice hasn't arrived yet">stopped ${ago(i.alert_state_since)}</span>`;
+  return "";
+}
+function incidentRow(i) {
+  const line = alertLine(i);
+  return `<tr class="click" data-id="${i.id}">
+      <td title="${esc(clock(i.first_seen))}" style="white-space:nowrap">${ago(i.first_seen)}${line ? `<div class="muted" style="font-size:12px">${line}</div>` : ""}${i.repeats ? `<div class="muted" style="font-size:12px;white-space:normal;min-width:110px" title="Fired again ${i.repeats}× since; not triaged again">+${i.repeats} repeat${i.repeats > 1 ? "s" : ""}, last ${ago(i.last_repeat)}${i.repeats_firing ? " (firing)" : i.repeats_muted ? " (muted)" : ""}</div>` : ""}</td>
       <td><span class="tag sev-${esc(i.severity || "")}">${esc(i.alertname)}</span>${i.runbook ? `<div class="muted" style="font-size:12px;margin-top:3px">runbook ${esc(i.runbook)}</div>` : ""}</td>
       <td class="muted" style="font-size:12.5px">${esc(target(i.labels)) || "–"}</td>
       <td><span class="tag s-${esc(i.status)}">${esc(STATUS[i.status] || i.status)}</span>${i.fix_status && i.fix_status !== "suggested" ? `<div style="margin-top:4px">${fixTag(i.fix_status)}</div>` : ""}</td>
       <td style="white-space:nowrap">${i.analysis_model ? `${esc(i.analysis_model)}<div class="muted" style="font-size:12px">${esc(i.analysis_worker || "")}</div>` : "–"}</td>
-      <td class="preview" title="${esc(i.analysis_preview || "")}">${esc(i.analysis_preview || "")}</td></tr>`).join("")}</tbody></table>`
+      <td class="preview" title="${esc(i.analysis_preview || "")}">${esc(i.analysis_preview || "")}</td></tr>`;
+}
+function renderList(d) {
+  const groups = GROUPS.map(([live, title]) => [title, d.incidents.filter(i => i.live === live)]).filter(([, rows]) => rows.length);
+  $("#incidents").innerHTML = d.incidents.length ? `${alertmanagerNote(d.alertmanager)}<table><thead><tr><th>When</th><th>Alert</th><th>Target</th><th>Status</th><th>Answered by</th><th>Suggestion</th></tr></thead><tbody>
+    ${groups.map(([title, rows]) => `<tr class="group"><td colspan="6">${title}<span class="n">${rows.length}</span></td></tr>${rows.map(incidentRow).join("")}`).join("")}</tbody></table>`
     : `<div class="empty">No incidents yet. They appear when Alertmanager sends an alert that's routed here (the ones that are also mailed).</div>`;
   document.querySelectorAll("#incidents tr.click").forEach(r => r.onclick = () => location.hash = "#/incident/" + r.dataset.id);
   $("#runbooks").innerHTML = d.needs_runbook.length ? `<table><thead><tr><th>Alert</th><th class="n">Incidents</th><th class="n">Open</th><th>Last</th></tr></thead><tbody>
@@ -163,6 +187,15 @@ function renderList(d) {
     : `<div class="empty">Nothing yet.</div>`;
 }
 
+// The detail page's "Alertmanager" row: what its alert list says about this alert while the incident is open.
+function alertmanagerSays(i) {
+  const says = i.alert_resolved_at ? (i.alert_state === "gone" ? "sent no resolve notice: closed here after the alert stayed out of its list" : "")
+    : i.alert_state === "firing" ? "lists it as firing"
+    : i.alert_state === "muted" ? `muted there (silenced or inhibited) since ${clock(i.alert_state_since)}`
+    : i.alert_state === "gone" ? `dropped it from its list ${clock(i.alert_state_since)}; the resolve notice hasn't arrived`
+    : "not asked yet";
+  return says ? `<dt>Alertmanager</dt><dd>${esc(says)}</dd>` : "";
+}
 function renderIncident(i) {
   const ann = i.annotations || {};
   const turn = i.turns[i.turns.length - 1];   // the generic (no-runbook) answer shows its fallback model
@@ -210,6 +243,7 @@ function renderIncident(i) {
           <dt>Firing since</dt><dd>${clock(i.starts_at || i.first_seen)}</dd>
           <dt>Last sent</dt><dd>${ago(i.last_seen)}</dd>
           <dt>Resolved</dt><dd>${i.alert_resolved_at ? clock(i.alert_resolved_at) : "no"}</dd>
+          ${alertmanagerSays(i)}
           <dt>Mailed</dt><dd>${i.notified_at ? clock(i.notified_at) : i.status === "repeat" || i.status === "skipped" ? "no" : "not yet"}</dd>
           <dt>Runbook</dt><dd>${i.runbook ? `<a href="#/runbooks">${esc(i.runbook)}</a> <span class="muted" style="font-size:12px">${esc(i.runbook_rev || "")}</span>` : "none yet"}</dd>
           ${i.target ? `<dt>Target</dt><dd>${esc(i.target.kind)} ${esc(i.target.namespace ? i.target.namespace + "/" : "")}${esc(i.target.name)}</dd>` : ""}

@@ -11,6 +11,10 @@ from incident_operator import db
 
 URL = os.environ.get("INCIDENT_OPERATOR_TEST_DATABASE_URL", "")
 needs_pg = pytest.mark.skipif(not URL, reason="INCIDENT_OPERATOR_TEST_DATABASE_URL not set")
+# A real Alertmanager for tests/test_alerts.py, of production's version:
+# `docker run -d --name io-am -p 127.0.0.1:59093:9093 prom/alertmanager:v0.31.1`, then http://127.0.0.1:59093.
+AM_URL = os.environ.get("INCIDENT_OPERATOR_TEST_ALERTMANAGER_URL", "")
+needs_am = pytest.mark.skipif(not AM_URL, reason="INCIDENT_OPERATOR_TEST_ALERTMANAGER_URL not set")
 
 
 OURS = {"incidents", "evidence", "model_turns", "op_runs", "library_last_good", "alembic_version"}

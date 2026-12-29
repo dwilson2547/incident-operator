@@ -223,7 +223,8 @@ def test_flapping_alert_is_triaged_and_mailed_once(store, tmp_path):
     assert len(gpu.submitted) == 1 and len(mail.sent) == 1
     with TestClient(create_ui_app(store, ui_settings())) as ui:
         d = ui.get("/api/incidents").json()
-    assert [(i["id"], i["repeats"], i["repeats_open"]) for i in d["incidents"]] == [(first, 5, 1)]
+    assert [(i["id"], i["repeats"], i["repeats_firing"], i["live"]) for i in d["incidents"]] == [
+        (first, 5, 1, "firing")]
     assert len(store.repeats(first)) == 5
 
 
@@ -269,13 +270,15 @@ def test_hourly_cap_holds_the_rest_and_skips_long_resolved(store, tmp_path):
 @needs_pg
 def test_startup_refuses_a_database_from_before_alembic_until_it_is_stamped(store):
     inc_id, _ = store.record_firing(alert())
-    sql(store, "DROP TABLE alembic_version")                       # what production looks like before the stamp
+    command.downgrade(schema.alembic_config(URL), "0001")          # the schema the startup DDL built,
+    sql(store, "DROP TABLE alembic_version")                       # with no record of it: production before the stamp
     with pytest.raises(schema.NotStamped):
         store.migrate()
     command.stamp(schema.alembic_config(URL), "0001")
-    store.migrate()
+    store.migrate()                                                # every revision after 0001, on a table with rows
     store.migrate()                                                # and again: nothing to do
-    assert store.incident(inc_id).alertname == "KubePodCrashLooping"
+    inc = store.incident(inc_id)
+    assert inc.alertname == "KubePodCrashLooping" and inc.alert_state is None
 
 
 @needs_pg

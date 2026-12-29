@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from . import db, evidence, fixes, investigate
+from .alerts import Watch
 from .library import Library, resolve_target
 from .models import Incident, ModelTurn
 from .ops import Result, Runner
@@ -142,9 +143,10 @@ class GpuScheduler:
 
 class Engine:
     def __init__(self, store: db.Store, cfg: Config, k8s, gpu: GpuScheduler, notifier, runner: Runner,
-                 library: Library | None = None):
+                 library: Library | None = None, alerts: Watch | None = None):
         self.store, self.cfg, self.k8s, self.gpu, self.notifier = store, cfg, k8s, gpu, notifier
         self.library, self.runner = library, runner
+        self.alerts = alerts                     # Alertmanager's alert list, read when due (None: off)
         self.stopping = False
         self.last_pass: float | None = None      # time of the last pass that completed, for /metrics
 
@@ -176,6 +178,8 @@ class Engine:
         n = self.start_new() + self.start_reruns() + self.poll()
         if self.library:
             n += fixes.step(self.store, self.library, self.runner)
+        if self.alerts:
+            n += self.alerts.step()
         return n + self.notify()
 
     def start_new(self) -> int:

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from incident_operator import alerts
 from incident_operator.app import UiSettings
 from incident_operator.notify import SmtpConfig
 from incident_operator.ops import Runner
@@ -24,6 +25,7 @@ def read_service(env: Env) -> None:
     Config.from_env(env)
     SmtpConfig.from_env(env)
     UiSettings.from_env(env)
+    alerts.Config.from_env(env)
     Runner.from_env(None, env)
 
 
@@ -39,8 +41,8 @@ def test_every_missing_setting_is_reported_together():
     with pytest.raises(MissingSettings) as e:
         env.check()
     assert "TRIAGE_MODEL" not in e.value.names
-    assert {"DATABASE_URL", "GPU_SCHEDULER_URL", "SMTP_HOST", "PUBLIC_URL", "OIDC_ISSUER", "PROMETHEUS_URL"} <= set(
-        e.value.names)
+    assert {"DATABASE_URL", "GPU_SCHEDULER_URL", "SMTP_HOST", "PUBLIC_URL", "OIDC_ISSUER", "PROMETHEUS_URL",
+            "ALERTMANAGER_URL"} <= set(e.value.names)
 
 
 def test_empty_smtp_host_and_issuer_turn_email_and_sign_in_off_without_their_other_settings():
