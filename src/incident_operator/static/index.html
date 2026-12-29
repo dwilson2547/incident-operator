@@ -155,10 +155,12 @@ async function refresh() {
 const GROUPS = [["firing", "Still firing"], ["muted", "Muted in Alertmanager"], [null, "No longer firing"]];
 function alertmanagerNote(am) {
   if (!am) return `<p class="amnote muted">Alertmanager's alert list isn't read here: an incident counts as firing until its resolve notice arrives.</p>`;
-  if (am.error) return `<p class="amnote err">Alertmanager's alert list can't be read (${esc(am.error)}). Firing and muted are as of ${am.read_at ? esc(clock(am.read_at)) : "the webhook's last word"}.</p>`;
+  const asOf = am.read_at ? esc(clock(am.read_at)) : "the webhook's last word";
+  if (am.error) return `<p class="amnote err">Alertmanager's alert list can't be read (${esc(am.error)}). Firing and muted are as of ${asOf}.</p>`;
+  if (am.stale) return `<p class="amnote err">Alertmanager's alert list isn't being read: the operator's triage loop has stopped coming round. Firing and muted are as of ${asOf}.</p>`;
   return `<p class="amnote muted">${am.read_at ? `Firing and muted as Alertmanager lists them, read ${ago(am.read_at)}.` : "Alertmanager's alert list hasn't been read yet."}</p>`;
 }
-// What Alertmanager says about this incident's own alert, under its time in the list.
+// What Alertmanager says about an incident's own alert: under its time in the list, and in a repeat's row.
 function alertLine(i) {
   if (i.alert_resolved_at) return i.alert_state === "gone" ? `<span title="No resolve notice came: closed after the alert stayed out of Alertmanager's list">resolved, no notice</span>` : "resolved";
   if (i.alert_state === "muted") return `muted ${ago(i.alert_state_since)}`;
@@ -193,7 +195,7 @@ function alertmanagerSays(i) {
     : i.alert_state === "firing" ? "lists it as firing"
     : i.alert_state === "muted" ? `muted there (silenced or inhibited) since ${clock(i.alert_state_since)}`
     : i.alert_state === "gone" ? `dropped it from its list ${clock(i.alert_state_since)}; the resolve notice hasn't arrived`
-    : "not asked yet";
+    : "";                                       // not read (yet, or at all): the row says nothing
   return says ? `<dt>Alertmanager</dt><dd>${esc(says)}</dd>` : "";
 }
 function renderIncident(i) {
@@ -227,7 +229,7 @@ function renderIncident(i) {
         ${i.fixes.length ? `<h2>Fix</h2><div class="card">${i.fixes.map(fixHtml).join("")}</div>` : ""}
         ${i.repeats.length ? `<h2>Fired again since (${i.repeats.length}${i.repeats.length === 100 ? "+" : ""}), not triaged again</h2>
           <div class="card scroll" style="padding:0"><table><thead><tr><th>#</th><th>Fired</th><th>Target</th><th>Resolved</th></tr></thead><tbody>
-          ${i.repeats.map(r => `<tr><td><a href="#/incident/${r.id}">${r.id}</a></td><td>${clock(r.first_seen)}</td><td class="muted" style="font-size:12.5px">${esc(target(r.labels)) || "–"}</td><td>${r.alert_resolved_at ? clock(r.alert_resolved_at) : "firing"}</td></tr>`).join("")}
+          ${i.repeats.map(r => `<tr><td><a href="#/incident/${r.id}">${r.id}</a></td><td>${clock(r.first_seen)}</td><td class="muted" style="font-size:12.5px">${esc(target(r.labels)) || "–"}</td><td>${r.alert_resolved_at ? clock(r.alert_resolved_at) + (r.alert_state === "gone" ? `<div class="muted" style="font-size:12px">no notice</div>` : "") : alertLine(r) || "firing"}</td></tr>`).join("")}
           </tbody></table></div>` : ""}
         ${i.status === "repeat" || i.status === "skipped" ? "" : `<h2>Evidence the model was given</h2>
         <div class="card">${i.evidence.length ? i.evidence.map(e => `<details ${e.kind === "logs" || e.trigger !== "generic" ? "" : "open"}><summary>${e.trigger === "requested" ? `<span class="muted">asked for in turn ${e.round}:</span> ` : e.trigger === "pre" ? `<span class="muted">pre-check:</span> ` : e.trigger === "post" ? `<span class="muted">post-check:</span> ` : ""}${e.operation ? `<b>${esc(e.operation)}</b> <span class="muted">${esc(e.source !== e.operation ? e.source : "")}</span>` : esc(e.source)}${e.truncated ? " <span class='muted'>(truncated)</span>" : ""}</summary>

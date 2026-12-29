@@ -126,7 +126,10 @@ never proposes or runs a fix.
    the alert as **firing**, **muted** there (silenced or inhibited: it stops notifying and never sends the resolve) or
    **gone** from the list. An incident whose alert has been gone for 30 minutes with no resolve notice is closed
    (`alertmanager.goneAfterSeconds`; longer than Alertmanager's `group_interval`, so its notice normally comes first).
+   A firing notice ends gone or muted at once: Alertmanager only notifies for an alert that fires unmuted.
    If Alertmanager can't be read, the states stay as last read and the page says since when; nothing is closed.
+   With `alertmanager.url` empty the read is off, stored states are forgotten at start, and an incident counts as
+   firing until its resolve notice arrives.
 2. **Evidence**, collected by code, read-only, before any model call: for whatever the alert's labels name, a pod's
    status, events and log tail (and the previous container's after a restart), a Job's status and its newest pod, a
    workload's status and events, a node's conditions (node-exporter's `instance` IP is mapped to the node). Capped per

@@ -63,7 +63,7 @@ def main() -> None:
     store.migrate()
     library = Library(runbooks_dir, operations_dir, store=db.LastGood(store))
     library.refresh()
-    watch = alerts.Watch(store, alerts.Alertmanager(am.url), am) if am.url else None
+    watch = alerts.start(store, am)
     engine = Engine(store, cfg, k8s, GpuScheduler(cfg), Notifier(smtp) if smtp.usable else None, runner,
                     library=library, alerts=watch)
     threading.Thread(target=engine.run_forever, name="triage", daemon=True).start()

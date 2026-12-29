@@ -425,7 +425,8 @@ as "kill stale mount helpers" is a `RunJob` with a pinned image and a fixed comm
   never sends its resolve, and a resolve can be missed. The operator reads Alertmanager's alert list (API v2) every
   minute and records on each open incident `alert_state`: `firing`, `muted` (suppressed there) or `gone` (not in the
   list, which drops an alert once it resolves), with `alert_state_since`. An incident `gone` for 30 minutes is closed
-  as of when it went, keeping `gone` to show that no notice closed it; a resolve notice clears the state. The wait is
+  as of when it went, keeping `gone` to show that no notice closed it; a resolve notice clears the state, and a
+  firing notice makes a `gone` or `muted` incident `firing` as of the notice (it is newer than the read). The wait is
   longer than Alertmanager's `group_interval` (10m), so a flap shorter than that, for which Alertmanager never sends a
   resolve, doesn't split one incident into two. Before this, "no resolve received" was the only test, and the list
   was ordered by first-opened time: on 2026-12-28 two alerts that had fired for 10 and 36 days were being mailed
@@ -582,7 +583,8 @@ qwen3vl's caption prompts.
 | Failure | Effect | Mitigation |
 |---|---|---|
 | Operator down | No triage | Alertmanager email is independent, and its webhook receiver retries. A resolve missed anyway is caught by the read of Alertmanager's alert list (§8.1). A firing notice missed anyway comes again at Alertmanager's `repeat_interval` (1d): the operator opens incidents from notices only, never from the list |
-| Alertmanager unreachable | Firing/muted states go stale | They stay as last read, the page says since when, one warning is logged per outage, and nothing is closed |
+| Alertmanager unreachable | Firing/muted states go stale | They stay as last read, the page says since when, one warning is logged per outage, and nothing is closed. The read is the first step of a triage pass and never raises, so neither it nor a failing triage stage stops the other |
+| Triage loop stuck | The list isn't read at all | After 5 poll intervals with no read that worked, `/api/incidents` says `stale` and the page says the list isn't being read. No alert fires for this alone: `IncidentOperatorTriageStalled` only fires once an incident has waited an hour for triage |
 | Alertmanager restarted | Its alert list is empty until Prometheus sends its alerts again (about a minute), so open incidents read as gone meanwhile | Nothing is closed before `goneAfterSeconds` (30 min); the states return with the alerts |
 | GPU busy / ainode down | Sessions wait for their deadline | Incident shows "analysis unavailable" with the precursor results. Alerts about the ainode itself are expected to hit this |
 | Model returns invalid JSON | Turn fails | One retry with the validation error appended, then `escalated` |

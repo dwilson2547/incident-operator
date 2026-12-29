@@ -12,6 +12,7 @@ from test_evidence import EVENTS, POD, FakeK8s
 from testconfig import smtp_config, triage_config, ui_settings
 
 from incident_operator import db, schema
+from incident_operator.alerts import Watch
 from incident_operator.app import create_ui_app, create_webhook_app
 from incident_operator.models import Incident
 from incident_operator.notify import Notifier, compose
@@ -226,6 +227,25 @@ def test_flapping_alert_is_triaged_and_mailed_once(store, tmp_path):
     assert [(i["id"], i["repeats"], i["repeats_firing"], i["live"]) for i in d["incidents"]] == [
         (first, 5, 1, "firing")]
     assert len(store.repeats(first)) == 5
+
+
+def test_a_pass_reads_alertmanagers_list_before_a_stage_that_can_fail(store, tmp_path):
+    """One incident whose triage raises on every pass must not stop the page's firing/muted from being refreshed."""
+    class Reader(Watch):
+        def __init__(self):
+            self.steps = 0
+
+        def step(self):
+            self.steps += 1
+            return 0
+
+    def broken():
+        raise RuntimeError("evidence for one incident can't be collected")
+    e, reader = engine(store, FakeGpu(), Mailbox(), tmp_path), Reader()
+    e.alerts, e.start_new = reader, broken
+    with pytest.raises(RuntimeError):
+        e.step()
+    assert reader.steps == 1
 
 
 def test_cronjob_runs_under_new_names_are_repeats(store, tmp_path):

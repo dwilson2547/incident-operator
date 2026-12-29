@@ -14,8 +14,9 @@ webhook payload. An incident whose alert stays out of the list for `gone_after_s
 That wait is longer than Alertmanager's group_interval, so its own notice normally closes the incident first, and it
 covers a restarted Alertmanager, whose list is empty until Prometheus sends its alerts again (about a minute).
 
-A read that fails changes nothing: the states stay as last read, and `Watch.read_at` / `Watch.error` say how old they
-are, for the page.
+A read that fails changes nothing: the states stay as last read, and `Watch.status()` says how old they are and why,
+for the page. With the read turned off (no URL), states stored by an earlier run are forgotten (`start`), so that an
+incident again counts as firing until its resolve notice arrives.
 """
 from __future__ import annotations
 
@@ -35,7 +36,8 @@ from .text import error_text
 
 log = logging.getLogger("incident_operator.alerts")
 
-TIMEOUT = 10        # seconds for one read; the triage loop waits on it
+TIMEOUT = 10                # seconds for one read; the triage loop waits on it
+STALE_AFTER_POLLS = 5       # this many poll intervals without a read that worked: the page says the states are old
 
 
 @dataclass
@@ -76,37 +78,54 @@ class Alertmanager:
             raise ValueError(f"an alert without fingerprint or status.state ({error_text(e, 80)})") from None
 
 
+def start(store: db.Store, cfg: Config) -> Watch | None:
+    """The reader for this process, or None with the read turned off, after forgetting what an earlier run stored."""
+    if cfg.url:
+        return Watch(store, Alertmanager(cfg.url), cfg)
+    forgotten = store.forget_alert_states()
+    if forgotten:
+        log.info("Alertmanager's alert list is not read: forgot the stored state of %s open incidents", forgotten)
+    return None
+
+
 class Watch:
     """Reads the list when it is due and has the Store apply it. One per process, stepped by the triage loop; the page
-    reads `status()` from another thread (two attribute reads, each replaced whole)."""
+    reads `status()` from another thread (attribute reads, each replaced whole)."""
 
     def __init__(self, store: db.Store, client: Alertmanager, cfg: Config, clock: Callable[[], float] = time.monotonic):
         self.store, self.client, self.cfg, self._clock = store, client, cfg, clock
         self.read_at: datetime | None = None    # the database's time when the latest read that worked was asked for
         self.error: str | None = None           # why the latest read failed; None once one works again
         self._due = 0.0
+        self._worked = clock()                  # when a read last worked, on `clock`; the start, before the first
 
     def status(self) -> dict[str, Any]:
-        return {"read_at": self.read_at, "error": self.error}
+        """`stale`: no read has worked for STALE_AFTER_POLLS intervals, whether it failed or was never tried (the
+        triage loop that steps this is stuck)."""
+        return {"read_at": self.read_at, "error": self.error,
+                "stale": self._clock() - self._worked > STALE_AFTER_POLLS * self.cfg.poll_seconds}
 
     def step(self) -> int:
-        """Read and apply, if `poll_seconds` have passed since the last try. Returns how many incidents changed."""
+        """Read and apply, if `poll_seconds` have passed since the last try. Returns how many incidents changed.
+
+        Never raises: whatever fails (Alertmanager, its answer, the database), the states stay as last read, the page
+        says so through `status()`, and the rest of the triage pass goes on."""
         if self._clock() < self._due:
             return 0
         self._due = self._clock() + self.cfg.poll_seconds
-        asked_at = self.store.now()
         try:
-            states = self.client.alert_states()
-        except (httpx.HTTPError, ValueError) as e:
+            asked_at = self.store.now()
+            changes = self.store.reconcile_alerts(self.client.alert_states(), asked_at, self.cfg.gone_after_seconds)
+        except Exception as e:
             if self.error is None:              # once per outage, not once per poll
-                log.warning("can't read Alertmanager's alert list (%s): firing/muted stay as last read%s",
-                            error_text(e, 200), f", at {self.read_at:%Y-%m-%d %H:%M:%S}" if self.read_at else "")
+                log.warning("can't read or apply Alertmanager's alert list (%s): firing/muted stay as last read%s",
+                            error_text(e, 200), f", at {self.read_at:%Y-%m-%d %H:%M:%S}" if self.read_at else "",
+                            exc_info=not isinstance(e, httpx.HTTPError | ValueError))   # a traceback for the unexpected
             self.error = error_text(e, 200)
             return 0
         if self.error is not None:
             log.info("Alertmanager's alert list is readable again")
-        changes = self.store.reconcile_alerts(states, asked_at, self.cfg.gone_after_seconds)
-        self.read_at, self.error = asked_at, None
+        self.read_at, self.error, self._worked = asked_at, None, self._clock()
         for inc_id, alertname, was, now in changes.moved:
             log.info("incident %s (%s): Alertmanager says %s (was %s)", inc_id, alertname, now, was or "not read")
         for inc_id, alertname in changes.closed:

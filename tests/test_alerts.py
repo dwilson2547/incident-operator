@@ -15,7 +15,8 @@ from conftest import AM_URL, alert, needs_am, needs_pg, sql
 from fastapi.testclient import TestClient
 from testconfig import ui_settings
 
-from incident_operator.alerts import Alertmanager, Config, Watch
+from incident_operator import alerts, db
+from incident_operator.alerts import STALE_AFTER_POLLS, Alertmanager, Config, Watch
 from incident_operator.app import create_ui_app
 from incident_operator.settings import Env, MissingSettings
 from incident_operator.states import AlertState, FixStatus, IncidentStatus
@@ -161,14 +162,42 @@ def test_a_notice_newer_than_the_list_wins(store):
     asked_at = store.now()
     store.record_firing(alert("a"))                                          # a re-send lands while the list is read
     assert store.reconcile_alerts({}, asked_at, GRACE).moved == [] and row(store, inc)["alert_state"] is None
+    assert read(store, {}).moved == [(inc, "KubePodCrashLooping", None, GONE)]   # a list asked for after it does count
 
-    read(store, {})                                                          # gone, and for longer than the wait
-    backdate(store, inc, "alert_state_since", GRACE + 60)
-    asked_at = store.now()
+
+@needs_pg
+@pytest.mark.parametrize("listed_as", [{}, {"a": MUTED}], ids=["gone", "muted"])
+def test_a_firing_notice_makes_a_gone_or_muted_incident_firing_as_of_the_notice(store, listed_as):
+    """Alertmanager notifies only for an alert that fires unmuted. Without this, an alert that fired again between two
+    reads would be closed as of when it first went, before its own latest notice."""
+    inc, _ = store.record_firing(alert("a"))
+    read(store, listed_as)
+    backdate(store, inc, "alert_state_since", GRACE + 60)                    # gone long enough to be closed next
+    went = row(store, inc)["alert_state_since"]
+
+    assert store.record_firing(alert("a")) == (inc, False)                   # it fires again, and says so
+    r = row(store, inc)
+    assert r["alert_state"] == "firing" and r["alert_state_since"] > went and r["alert_resolved_at"] is None
+
+    changes = read(store, {})                                                # and is out of the list at the next read
+    assert changes.moved == [(inc, "KubePodCrashLooping", FIRING, GONE)] and changes.closed == []
+    r = row(store, inc)
+    assert r["alert_resolved_at"] is None and r["alert_state_since"] >= r["last_seen"]   # the wait starts over
+
+
+@needs_pg
+def test_a_firing_notice_leaves_a_firing_or_unread_incident_as_it_was(store):
+    """The daily re-send must not reset how long the alert has been firing, or make an unread one look read."""
+    a, _ = store.record_firing(alert("a"))
+    b, _ = store.record_firing(alert("b"))
+    read(store, {"a": FIRING, "b": FIRING})
+    sql(store, "UPDATE incidents SET alert_state = NULL, alert_state_since = NULL WHERE id = %s", (b,))
+    backdate(store, a, "alert_state_since", 3600)
+    since = row(store, a)["alert_state_since"]
     store.record_firing(alert("a"))
-    assert store.reconcile_alerts({}, asked_at, GRACE).closed == []          # not closed under a fresh notice
-    assert row(store, inc)["alert_resolved_at"] is None
-    assert read(store, {}).closed == [(inc, "KubePodCrashLooping")]          # the next read is after that notice
+    store.record_firing(alert("b"))
+    assert (row(store, a)["alert_state"], row(store, a)["alert_state_since"]) == ("firing", since)
+    assert (row(store, b)["alert_state"], row(store, b)["alert_state_since"]) == (None, None)
 
 
 @needs_pg
@@ -239,6 +268,10 @@ def test_a_row_is_firing_or_muted_when_one_of_its_folded_repeats_is(store):
     assert [(i["live"], i["repeats"], i["repeats_firing"], i["repeats_muted"])
             for i in (rows[parents[k]] for k in parents)] == [("firing", 1, 1, 0), ("muted", 1, 0, 1), (None, 1, 0, 0)]
     assert [i for i, _ in listed(store)][:2] == [parents["p_firing"], parents["p_muted"]]
+    # The incident's own page lists its repeats with the same word, not "firing" for every one without a resolve.
+    assert [[(r["alert_state"], r["alert_resolved_at"] is None, r["alert_state_since"] is not None)
+             for r in store.repeats(parents[k])] for k in parents] == [
+        [("firing", True, True)], [("muted", True, True)], [(None, False, False)]]
 
 
 @needs_pg
@@ -292,7 +325,7 @@ def watch(store, *answers, poll=60, grace=GRACE) -> tuple[Watch, Clock, Scripted
 def test_reader_reads_once_per_poll_interval(store):
     inc, _ = store.record_firing(alert("a"))
     w, clock, client = watch(store, {"a": MUTED}, {"a": FIRING})
-    assert w.status() == {"read_at": None, "error": None}
+    assert w.status() == {"read_at": None, "error": None, "stale": False}
     assert w.step() == 1 and w.step() == 0 and client.reads == 1            # the second step isn't due
     assert row(store, inc)["alert_state"] == "muted" and w.read_at is not None
     clock.t += 59
@@ -327,6 +360,77 @@ def test_failed_read_changes_nothing_says_so_once_and_recovers(store, caplog):
     assert any("readable again" in r.getMessage() for r in caplog.records)
 
 
+class BrokenStore(db.Store):
+    """A Store whose database went away."""
+
+    def __init__(self):
+        pass
+
+    def now(self):
+        raise RuntimeError("connection to server failed")
+
+
+@needs_pg
+def test_reader_never_raises_and_reports_any_failure(store, caplog):
+    """The triage pass calls step() first: an exception here would stop triage and email, for a list that only orders
+    the page. A failure nobody expected gets a traceback, once."""
+    inc, _ = store.record_firing(alert("a"))
+    w, clock, client = watch(store, {"a": MUTED}, {"a": FIRING}, {"a": FIRING})
+    w.step()
+    working, w.store = w.store, BrokenStore()
+    caplog.set_level(logging.INFO, logger="incident_operator.alerts")
+    for _ in range(2):
+        clock.t += 60
+        assert w.step() == 0
+    assert w.error == "RuntimeError: connection to server failed" and client.reads == 1
+    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert warning.exc_info and "stay as last read" in warning.getMessage()
+    assert row(store, inc)["alert_state"] == "muted"
+
+    w.store = working
+    clock.t += 60
+    assert w.step() == 1 and w.error is None and row(store, inc)["alert_state"] == "firing"
+
+
+@needs_pg
+def test_reader_says_stale_when_no_read_has_worked_for_several_intervals(store):
+    w, clock, _ = watch(store, {}, httpx.ConnectError("refused"), {})
+    limit = STALE_AFTER_POLLS * 60
+    clock.t += limit + 1                                                     # the loop never came round to it
+    assert w.status() == {"read_at": None, "error": None, "stale": True}
+    w.step()
+    assert w.status()["stale"] is False and w.read_at is not None
+    clock.t += limit
+    assert w.status()["stale"] is False                                      # exactly the limit: not yet
+    w.step()                                                                 # this read fails
+    clock.t += 1
+    assert (w.status()["stale"], w.status()["error"]) == (True, "ConnectError: refused")
+    clock.t += 60
+    w.step()
+    assert w.status()["stale"] is False and w.error is None
+
+
+@needs_pg
+def test_read_turned_off_forgets_stored_states_so_no_resolve_means_firing_again(store, caplog):
+    ids = [store.record_firing(alert(fp, pod=fp))[0] for fp in ("muted", "gone", "closed", "firing")]
+    read(store, {"muted": MUTED, "firing": FIRING})
+    backdate(store, ids[2], "alert_state_since", GRACE + 60)
+    assert read(store, {"muted": MUTED, "firing": FIRING}).closed == [(ids[2], "KubePodCrashLooping")]
+    assert [live for _, live in sorted(listed(store))] == ["muted", None, None, "firing"]
+
+    caplog.set_level(logging.INFO, logger="incident_operator.alerts")
+    assert alerts.start(store, Config(url="", poll_seconds=0, gone_after_seconds=0)) is None
+    assert [live for _, live in sorted(listed(store))] == ["firing", "firing", None, "firing"]
+    assert [row(store, i)["alert_state"] for i in ids] == [None, None, "gone", None]     # history keeps its word
+    assert [r.getMessage() for r in caplog.records] == [
+        "Alertmanager's alert list is not read: forgot the stored state of 3 open incidents"]
+    assert alerts.start(store, Config(url="", poll_seconds=0, gone_after_seconds=0)) is None    # nothing left to forget
+    assert len(caplog.records) == 1
+
+    w = alerts.start(store, Config(url="http://127.0.0.1:9", poll_seconds=60, gone_after_seconds=GRACE))
+    assert isinstance(w, Watch) and w.cfg.poll_seconds == 60
+
+
 @needs_pg
 def test_reader_logs_what_changed_and_what_it_closed(store, caplog):
     inc, _ = store.record_firing(alert("a", alertname="TargetDown"))
@@ -358,7 +462,7 @@ def test_api_lists_in_order_and_says_how_fresh_the_states_are(store):
         d = c.get("/api/incidents").json()
         assert [(i["id"], i["live"], i["alert_state"]) for i in d["incidents"]] == [
             (mid, "firing", "firing"), (new, "muted", "muted"), (old, None, None)]
-        assert d["alertmanager"]["error"] is None
+        assert (d["alertmanager"]["error"], d["alertmanager"]["stale"]) == (None, False)
         assert datetime.fromisoformat(d["alertmanager"]["read_at"]) == w.read_at
         clock.t += 60
         w.step()
@@ -438,8 +542,7 @@ def test_real_path_from_alertmanager_to_the_list(store, real_alert):
     """Postgres and Alertmanager both real: an incident opened by the webhook's payload follows its alert through
     firing, muted, firing again and gone, and is closed after the wait."""
     labels, fp, silences = real_alert
-    inc, _ = store.record_firing({"status": "firing", "fingerprint": fp, "labels": labels, "annotations": {},
-                                  "startsAt": datetime.now(UTC).isoformat(), "generatorURL": ""})
+    inc, _ = store.record_firing(alert(fp, **labels))
     clock = Clock()
     w = Watch(store, Alertmanager(AM_URL), Config(AM_URL, 60, GRACE), clock)
 
@@ -467,8 +570,7 @@ def test_real_path_from_alertmanager_to_the_list(store, real_alert):
 @needs_pg
 def test_real_alertmanager_unreachable_leaves_the_states_and_says_so(store, real_alert):
     labels, fp, _ = real_alert
-    inc, _ = store.record_firing({"status": "firing", "fingerprint": fp, "labels": labels, "annotations": {},
-                                  "startsAt": datetime.now(UTC).isoformat(), "generatorURL": ""})
+    inc, _ = store.record_firing(alert(fp, **labels))
     clock = Clock()
     w = Watch(store, Alertmanager(AM_URL), Config(AM_URL, 60, GRACE), clock)
     w.step()

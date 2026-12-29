@@ -175,11 +175,11 @@ class Engine:
         """One pass of each stage. Returns how many things moved."""
         if self.library:
             self.library.refresh()
-        n = self.start_new() + self.start_reruns() + self.poll()
+        # First, and it never raises: a stage below that fails on every pass must not leave the page's states stale.
+        n = self.alerts.step() if self.alerts else 0
+        n += self.start_new() + self.start_reruns() + self.poll()
         if self.library:
             n += fixes.step(self.store, self.library, self.runner)
-        if self.alerts:
-            n += self.alerts.step()
         return n + self.notify()
 
     def start_new(self) -> int:

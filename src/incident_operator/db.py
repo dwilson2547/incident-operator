@@ -214,8 +214,12 @@ class Store:
     # -- intake --------------------------------------------------------------------------------------------------------
 
     def record_firing(self, alert: dict) -> tuple[int, bool]:
-        """Open an incident for a firing alert, or touch the open one with its fingerprint. Returns (id, created)."""
+        """Open an incident for a firing alert, or touch the open one with its fingerprint. Returns (id, created).
+
+        Alertmanager notifies only for an alert that fires and isn't muted, so a notice for an open incident last read
+        as gone or muted makes it firing as of now: the notice is newer than that read."""
         labels = alert.get("labels") or {}
+        not_firing = Incident.alert_state.in_([AlertState.GONE, AlertState.MUTED])
         stmt = insert(Incident).values(
             fingerprint=alert["fingerprint"], alertname=labels.get("alertname", "unknown"),
             severity=labels.get("severity"), labels=labels, annotations=alert.get("annotations") or {},
@@ -223,7 +227,9 @@ class Store:
             problem_key=problem_key(labels))
         stmt = stmt.on_conflict_do_update(
             index_elements=[Incident.fingerprint], index_where=Incident.alert_resolved_at.is_(None),
-            set_={"last_seen": func.now(), "annotations": stmt.excluded.annotations},
+            set_={"last_seen": func.now(), "annotations": stmt.excluded.annotations,
+                  "alert_state": case((not_firing, AlertState.FIRING.value), else_=Incident.alert_state),
+                  "alert_state_since": case((not_firing, func.now()), else_=Incident.alert_state_since)},
         ).returning(Incident.id, literal_column("xmax = 0", Boolean))      # xmax is 0 on a row this statement inserted
         with self.session() as s:
             inc_id, created = s.execute(stmt).one()
@@ -245,7 +251,8 @@ class Store:
         An open incident takes its alert's state from the list, or `gone` when the list doesn't have it, with
         `alert_state_since` set when the state changes. One that has been `gone` for over `gone_after_seconds` is
         closed as of when it went: no resolve notice came for it. An incident the webhook touched after `asked_at` is
-        left alone when the list lacks it, since that notice is newer than the list."""
+        left alone when the list lacks it, since that notice is newer than the list; a firing notice also ends `gone`
+        (record_firing), so the wait counts time with neither a listing nor a notice."""
         changes = AlertChanges()
         with self.session() as s:
             still_open = Incident.alert_resolved_at.is_(None)
@@ -263,11 +270,19 @@ class Store:
                 if moved is not None:
                     changes.moved.append((inc_id, alertname, was, now))
             closed = s.execute(update(Incident).where(
-                still_open, before_the_list, Incident.alert_state == AlertState.GONE,
+                still_open, Incident.alert_state == AlertState.GONE,
                 Incident.alert_state_since < _ago(gone_after_seconds))
                 .values(alert_resolved_at=Incident.alert_state_since).returning(Incident.id, Incident.alertname))
             changes.closed = [(inc_id, alertname) for inc_id, alertname in closed]
         return changes
+
+    def forget_alert_states(self) -> int:
+        """Open incidents go back to "not read", which counts as firing: for a start with the read of Alertmanager's
+        list turned off, when a state stored by an earlier run would never change again. Returns how many had one."""
+        with self.session() as s:
+            return len(s.execute(update(Incident).where(Incident.alert_resolved_at.is_(None),
+                                                        Incident.alert_state.is_not(None))
+                                 .values(alert_state=None, alert_state_since=None).returning(Incident.id)).all())
 
     # -- triage --------------------------------------------------------------------------------------------------------
 
@@ -550,7 +565,8 @@ class Store:
         with self.session() as s:
             return [dict(r) for r in s.execute(
                 select(Incident.id, Incident.labels, Incident.first_seen, Incident.last_seen,
-                       Incident.alert_resolved_at).where(Incident.repeat_of == incident_id)
+                       Incident.alert_resolved_at, Incident.alert_state, Incident.alert_state_since)
+                .where(Incident.repeat_of == incident_id)
                 .order_by(Incident.first_seen.desc()).limit(limit)).mappings()]
 
     def related(self, inc: Incident, limit: int = 50) -> Related:
