@@ -88,6 +88,8 @@ as untyped dicts. It becomes SQLAlchemy 2.0 models and Alembic migrations (docs/
       (`inc.labels`), so pyright checks every column. The executor's claim keeps `FOR UPDATE SKIP LOCKED`. One
       change, not one function at a time: every caller took a connection, so they all moved together. The two list
       reads with window functions (`list_incidents`, `related`) stay SQL through `text()` and return dicts/TypedDicts.
+      (2026-12-29: `list_incidents` became SQLAlchemy constructs when it was rewritten to list firing incidents
+      first; `related` is still `text()`.)
       No separate domain layer: `triage.py` and `fixes.py` already are one, with the Store as their repository.
 - [x] Startup runs `schema.upgrade` instead of `SCHEMA`, and refuses a database with the tables and no
       `alembic_version` rather than guess; production stamped at `0001` first (docs/database.md).

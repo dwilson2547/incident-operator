@@ -121,6 +121,12 @@ never proposes or runs a fix.
 
 1. **Intake:** Alertmanager posts the alerts it also mails (critical, plus the listed warnings) to the webhook. One
    incident per alert fingerprint: re-sends update it, a resolve closes it, the next firing opens a new one.
+   Whether an open incident still fires is not taken from the webhook, which only carries what Alertmanager chose to
+   notify: the operator reads Alertmanager's own alert list every minute (`alerts.py`, API v2, read-only) and records
+   the alert as **firing**, **muted** there (silenced or inhibited: it stops notifying and never sends the resolve) or
+   **gone** from the list. An incident whose alert has been gone for 30 minutes with no resolve notice is closed
+   (`alertmanager.goneAfterSeconds`; longer than Alertmanager's `group_interval`, so its notice normally comes first).
+   If Alertmanager can't be read, the states stay as last read and the page says since when; nothing is closed.
 2. **Evidence**, collected by code, read-only, before any model call: for whatever the alert's labels name, a pod's
    status, events and log tail (and the previous container's after a restart), a Job's status and its newest pod, a
    workload's status and events, a node's conditions (node-exporter's `instance` IP is mapped to the node). Capped per
@@ -138,7 +144,10 @@ never proposes or runs a fix.
      before its turn is `skipped`, so a storm doesn't become hours of late emails.
 5. **Email**, one per incident, with the answer, which model and machine answered, the evidence list and a link.
 6. **Page** at http://incident-operator.cluster.local (LAN): incidents, each one's answer, evidence and exact prompt,
-   and "needs a runbook": alerts that fired with no runbook and that no runbook matches now.
+   and "needs a runbook": alerts that fired with no runbook and that no runbook matches now. The list is in three
+   groups, newest first in each: still firing, muted in Alertmanager, no longer firing. An alert that has fired for
+   days stays at the top instead of sinking under newer incidents. A row is in the firing (or muted) group when it or
+   one of the repeats folded under it is.
 
 Checked end to end on 2026-11-01 against the real cluster and gpu-scheduler: two real failed Jobs (an OOMKilled
 `rclone` backup, a parts-direct scraper that timed out) were triaged in 25 s by `qwen35-9b` on the 3080; both
@@ -155,6 +164,7 @@ answers found the right container, exit code and log line.
 - `src/incident_operator/fixes.py`, `executor.py`: fixes from proposal to post-check; the executor's verbs.
 - `src/incident_operator/oidc.py`: authentik sign-in for the page (from gpu-scheduler).
 - `src/incident_operator/notify.py`: SMTP email (same settings as scrape-job-manager).
+- `src/incident_operator/alerts.py`: the reader of Alertmanager's alert list, stepped by the triage loop.
 - `src/incident_operator/app.py` + `static/index.html`: the webhook (port 8081, in-cluster Service only, no Ingress,
   so the LAN can't inject alerts) and the page (8080).
 - `helm/incident-operator/`: Deployment, the read-only ClusterRole, Services, LAN Ingress, the primer ConfigMap, and
@@ -178,6 +188,7 @@ sets everything the service and the executor read. An empty value means "off" wh
 | `TRIAGE_RERUN_MODELS` | JSON list of `{name, label, max_prompt_tokens}` offered for re-runs (empty: none) |
 | `PRIMER_PATH`, `RUNBOOKS_DIR`, `OPERATIONS_DIR` | the primer file and the library (ConfigMaps in the chart) |
 | `PROMETHEUS_URL` | Prometheus for `promql` operations |
+| `ALERTMANAGER_URL` | Alertmanager's API, for which open incidents still fire, are muted or are gone; empty turns it off (no resolve notice then means "firing"). When set, `ALERTMANAGER_POLL_SECONDS` and `ALERTMANAGER_GONE_AFTER_SECONDS` are required |
 | `PROBE_NAMESPACE`, `PROBE_IMAGE` | where and with what probe Jobs run (empty: probes off) |
 | `SMTP_HOST` | email; empty turns it off. When set, `SMTP_PORT`, `SMTP_STARTTLS`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TO` are required |
 | `PUBLIC_URL` | links in emails and the sign-in callback's base |
@@ -196,14 +207,16 @@ Optional local-run switches, never set by the chart:
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e '.[test,lint]'
 docker run -d --name io-pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:55444:5432 postgres:17
-PGPASSWORD=dev INCIDENT_OPERATOR_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55444/postgres .venv/bin/pytest -q
+docker run -d --name io-am -p 127.0.0.1:59093:9093 prom/alertmanager:v0.31.1      # production's version
+PGPASSWORD=dev INCIDENT_OPERATOR_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55444/postgres \
+  INCIDENT_OPERATOR_TEST_ALERTMANAGER_URL=http://127.0.0.1:59093 .venv/bin/pytest -q
 .venv/bin/ruff check src tests && .venv/bin/pyright      # CI runs both; config in pyproject.toml
 ./start.sh          # the service with local.env: :8090 (UI) / :8091 (webhook), evidence and email off
 ./kill.sh
 ```
 
 The test fixture refuses a database with tables other than its own (another project's local Postgres answered on the
-same port once).
+same port once). Tests that need Postgres or Alertmanager are skipped when their variable isn't set; CI sets both.
 
 ## Release
 

@@ -11,6 +11,12 @@
   volume" and a stuck pod said it was, it proposed anyway and the pre-check refused. No real stale mount has been
   triaged by it yet.
 
+- [ ] **Close a fix proposal when its alert resolves** (found 2026-12-28 by claude, not asked for). A `proposed` fix
+  stays `proposed` after its incident's alert has resolved: on 2026-12-28 seven of the eight
+  `restart-stale-volume-workload` proposals were on resolved incidents (runs 18, 19, 24, 25, 30, 31, 38), still
+  showing "awaiting approval". Approving one would be refused by its pre-checks, so this is clutter, not a risk.
+  Also undecided: whether a proposal waiting on a still-firing alert should mail a reminder (run 46 waited 10 days).
+
 - [ ] **Finish the code-quality pass** (2026-11-21, docs/code-quality.md). §1-5 and §9 released 2026-12-02
   (`sha-7ee32ff523cc`) after the old/new comparison on a copy of production. Next: confirm the first real alert on it
   gets a model run and an email, then sections 6-8.

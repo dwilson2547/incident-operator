@@ -15,8 +15,19 @@ replicas starting together take turns.
 4. `pytest tests/test_schema.py` builds the schema from the migrations and from the models and compares what Postgres
    built, CHECKs and index conditions included. It fails until the migration matches the model.
 
-State columns (`status`, `session`, `trigger`, `notified`) are stored as text and read back as the enums in
-`states.py`. A new enum value changes a CHECK constraint, so it needs a migration (step 3).
+State columns (`status`, `session`, `trigger`, `notified`, `alert_state`) are stored as text and read back as the
+enums in `states.py`. A new enum value changes a CHECK constraint, so it needs a migration (step 3).
+
+## Going back to an older image
+
+An image refuses to start against a database that has a revision it doesn't know (`CommandError: Can't locate
+revision identified by '0002'`, checked 2026-12-29 by starting without the `0002` file). So before deploying an image
+from before a migration, downgrade with the newer image, e.g. to `0001`:
+
+    python -c 'import os; from alembic import command; from incident_operator import schema
+    command.downgrade(schema.alembic_config(os.environ["DATABASE_URL"]), "0001")'
+
+`tests/test_triage.py` runs that downgrade and the upgrade back on a table with rows.
 
 ## Databases from before Alembic
 

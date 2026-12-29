@@ -421,6 +421,15 @@ as "kill stale mount helpers" is a `RunJob` with a pinned image and a fixed comm
 
 - **Dedup:** one open incident per Alertmanager fingerprint. Re-sends update `last_seen`. A resolved alert marks
   the incident `alert_resolved`. Closing it is separate (a human, or a passing post-check).
+- **Still firing?** (built 2026-12-29) The webhook can't say: an alert silenced in Alertmanager stops notifying and
+  never sends its resolve, and a resolve can be missed. The operator reads Alertmanager's alert list (API v2) every
+  minute and records on each open incident `alert_state`: `firing`, `muted` (suppressed there) or `gone` (not in the
+  list, which drops an alert once it resolves), with `alert_state_since`. An incident `gone` for 30 minutes is closed
+  as of when it went, keeping `gone` to show that no notice closed it; a resolve notice clears the state. The wait is
+  longer than Alertmanager's `group_interval` (10m), so a flap shorter than that, for which Alertmanager never sends a
+  resolve, doesn't split one incident into two. Before this, "no resolve received" was the only test, and the list
+  was ordered by first-opened time: on 2026-12-28 two alerts that had fired for 10 and 36 days were being mailed
+  daily while their incidents sat on rows 34 and 145 of the page.
 - **Grouping:** planned, not built: alerts that resolve to the same target and runbook within a window attach to one
   incident (`TODO.md`). For now each is triaged alone and sees the others through §6.7.
 - **Re-run:** a signed-in person can ask for another answer from a model they pick, on an answered or failed incident
@@ -558,7 +567,8 @@ qwen3vl's caption prompts.
 
 ## 10. UI and notifications
 
-- **Incidents list:** open, needs-runbook, recently resolved.
+- **Incidents list:** still firing, then muted in Alertmanager, then no longer firing, newest first in each; and
+  needs-runbook. The list says when Alertmanager was last read, and that it can't be read when that is so.
 - **Incident page:** alert, precursors and requested results (collapsible), the investigation turns, findings, the
   proposed fix, a pre-check preview with an Approve/Reject button, then operation and post-check results.
 - **Operations page:** each operation's record (§7.1). **Runbooks page:** loaded runbooks, load errors, and how
@@ -571,7 +581,9 @@ qwen3vl's caption prompts.
 
 | Failure | Effect | Mitigation |
 |---|---|---|
-| Operator down | No triage | Alertmanager email is independent. Its webhook receiver retries, and the controller reconciles from Alertmanager's API on start |
+| Operator down | No triage | Alertmanager email is independent, and its webhook receiver retries. A resolve missed anyway is caught by the read of Alertmanager's alert list (§8.1). A firing notice missed anyway comes again at Alertmanager's `repeat_interval` (1d): the operator opens incidents from notices only, never from the list |
+| Alertmanager unreachable | Firing/muted states go stale | They stay as last read, the page says since when, one warning is logged per outage, and nothing is closed |
+| Alertmanager restarted | Its alert list is empty until Prometheus sends its alerts again (about a minute), so open incidents read as gone meanwhile | Nothing is closed before `goneAfterSeconds` (30 min); the states return with the alerts |
 | GPU busy / ainode down | Sessions wait for their deadline | Incident shows "analysis unavailable" with the precursor results. Alerts about the ainode itself are expected to hit this |
 | Model returns invalid JSON | Turn fails | One retry with the validation error appended, then `escalated` |
 | Probe hangs (e.g. NFS) | Operation fails at its deadline | `activeDeadlineSeconds`. Probes never mount the suspect share (§5.3) |

@@ -23,6 +23,14 @@ jobs:
         ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 15
+      # A real Alertmanager of production's version, for tests/test_alerts.py: what its alert list holds for a firing,
+      # a silenced and a resolved alert is the one thing a scripted transport can't check.
+      alertmanager:
+        image: prom/alertmanager:v0.31.1
+        ports: ['9093:9093']
+        options: >-
+          --health-cmd "wget -q --spider http://127.0.0.1:9093/-/ready" --health-interval 2s --health-timeout 5s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,6 +39,7 @@ jobs:
       - name: Tests
         env:
           INCIDENT_OPERATOR_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+          INCIDENT_OPERATOR_TEST_ALERTMANAGER_URL: http://127.0.0.1:9093
           PGPASSWORD: ci              # libpq reads it; the URL carries no password
         run: |
           pip install -e '.[test]'
