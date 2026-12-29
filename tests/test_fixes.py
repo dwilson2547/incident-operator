@@ -329,13 +329,15 @@ def test_chart_generates_rbac_from_the_fix_files():
                          text=True, check=True).stdout
     roles = [d for d in out.split("\n---\n") if "kind: Role\n" in d and "incident-operator-fix-" in d]
     assert sorted((r.split("namespace: ")[1].split("\n")[0], "delete" in r, "create" in r) for r in roles) == [
-        ("gyopart", False, False), ("gyopart", False, False), ("kube-system", True, False),
+        ("gpu-scheduler", False, False), ("gyopart", False, False), ("gyopart", False, False), ("kube-system", True, False),
         ("motorcycles", False, False), ("motorcycles", False, False), ("offsite-backup", False, True),
         ("postgres", False, True), ("private", False, False), ("secrets-backup", False, True)]
     assert all("verbs: [patch]" in r and "resources: [scrapejobs]" in r
                for r in roles if "namespace: gyopart" in r or "namespace: motorcycles" in r)
-    [restart] = [r for r in roles if "namespace: private" in r]
-    assert 'resources: [deployments]\n    resourceNames: ["web-workflows-worker"]\n    verbs: [patch]' in restart
+    restarts = [r for r in roles if "namespace: private" in r or "namespace: gpu-scheduler" in r]
+    assert len(restarts) == 2
+    assert all('resources: [deployments]\n    resourceNames: ["web-workflows-worker","gpu-scheduler-transcode"]\n'
+               '    verbs: [patch]' in r for r in restarts)
 
 
 # -- run-now and resume ------------------------------------------------------------------------------------------------
@@ -518,6 +520,13 @@ def test_restart_pre_checks(prom, dep, why):
 ])
 def test_restart_post_checks(prom, dep, passes):
     assert _restart_checks("post", prom, dep)[0] is passes
+
+
+def test_restart_fix_covers_the_transcode_engine():
+    op = load(CHART).operations["restart-stale-volume-workload"]
+    engine = {"kind": "Deployment", "name": "gpu-scheduler-transcode", "namespace": "gpu-scheduler"}
+    assert fixes.fix_params(op, engine, STALE_LABELS) == \
+        {"namespace": "gpu-scheduler", "deployment": "gpu-scheduler-transcode"}
 
 
 def test_restart_refused_for_a_deployment_the_file_does_not_list():

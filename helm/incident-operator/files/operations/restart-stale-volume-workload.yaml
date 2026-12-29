@@ -18,9 +18,11 @@ pre:
   - {op: deployment-strategy, expect: "spec.strategy.type == \"Recreate\""}
 run:
   verb: RolloutRestart
-  namespaces: [private]        # the private container projects run there (moved from the web-workflows ns, 2026-12-14)
+  # private: the private container projects (moved from the web-workflows ns, 2026-12-14). gpu-scheduler: the transcode
+  # engine, which mounts the same share; its preStop hook gives a running job back before the restart.
+  namespaces: [private, gpu-scheduler]
   namespace: "{namespace}"
-  deployments: [web-workflows-worker]     # the Deployments it may restart: its Role names exactly these
+  deployments: [web-workflows-worker, gpu-scheduler-transcode]   # the Deployments it may restart: its Role names exactly these
   deployment: "{deployment}"
 # The old pods are gone within about a minute (grace period); by 4 minutes kubelet reads the volume's usage again on
 # the node, or no pod of the Deployment is there any more. Checked on this volume, not the node's failure count, which

@@ -31,8 +31,8 @@ it afresh. Restarting the CSI node plugin does not help: mounts outlive it.
 - namespace-failed-events, deployment-pods: a pod stuck in CreateContainerError on the node confirms it.
 
 ## Remediation
-- restart-stale-volume-workload can restart only private/web-workflows-worker. Propose it for that Deployment
-  only when all four hold: failed_5m above 0, usage_missing 1, other_users 0, and spec.strategy.type is Recreate.
+- restart-stale-volume-workload can restart only private/web-workflows-worker and
+  gpu-scheduler/gpu-scheduler-transcode. Propose it for one of those only when all four hold: failed_5m above 0, usage_missing 1, other_users 0, and spec.strategy.type is Recreate.
   Its pods leave the node first, so the node mounts the volume afresh.
 - If any of the four doesn't hold, the operation is none:
   - failed_5m 0: the mount has recovered or was already rolled; nothing to do.
