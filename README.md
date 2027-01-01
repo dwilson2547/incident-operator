@@ -117,6 +117,22 @@ the live cluster):
 `PROMETHEUS_URL`; probes don't run), to try a changed operation on an incident whose objects still exist. Replay
 never proposes or runs a fix.
 
+`--hosted MODEL` asks a model on OpenRouter (or any OpenAI-compatible server, `HOSTED_URL`) instead of gpu-scheduler.
+Only replay can do this; the running service never sends anything out. Read a dry run first:
+
+```bash
+(set -a; . ./local.env; set +a; export GPU_SCHEDULER_TOKEN=          # DATABASE_URL pointed at a port-forward
+ R=".venv/bin/python -m incident_operator replay 12 15 --hosted qwen/qwen4-35b-a3b"
+ $R --dry-run /tmp/io-review      # sends nothing, needs no key: one file per incident with all a run could send
+ HOSTED_API_KEY=... $R)           # the real run; --reasoning low|medium|high lets the model think first
+```
+
+Secrets and identifiers (addresses, e-mails, the names in `HOSTED_REDACT`) are taken out of everything sent
+(`redact.py`), OpenRouter is always told zero data retention and no training, and the run stops at
+`HOSTED_MAX_COST_USD`. The patterns can't know every secret, and they don't judge subject matter: an incident whose
+topic is private has to be left out by hand. Its name can also show up in another incident's "other alerts" block, so
+add such names to `HOSTED_REDACT` in your shell. Design §9.6.
+
 ## Without a runbook (phase 1)
 
 1. **Intake:** Alertmanager posts the alerts it also mails (critical, plus the listed warnings) to the webhook. One
@@ -164,6 +180,7 @@ answers found the right container, exit code and log line.
   and the gpu-scheduler client.
 - `src/incident_operator/library.py`, `ops.py`, `investigate.py`, `replay.py`: runbook/operation loading, running
   read-only operations, the two runbook sessions, replay.
+- `src/incident_operator/hosted.py`, `redact.py`: a hosted model for replay, and what is taken out of its prompts.
 - `src/incident_operator/fixes.py`, `executor.py`: fixes from proposal to post-check; the executor's verbs.
 - `src/incident_operator/oidc.py`: authentik sign-in for the page (from gpu-scheduler).
 - `src/incident_operator/notify.py`: SMTP email (same settings as scrape-job-manager).

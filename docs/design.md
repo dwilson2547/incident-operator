@@ -467,10 +467,13 @@ runbook it ran with. `model_turn.messages` stores exactly what the model saw, wh
   with a `deadline_seconds` and a `callback_url`. Greedy decoding, so a replay is deterministic. Triage can wait
   minutes, which suits the queue. The deadline keeps it from starving behind a caption backfill. An investigation
   of N rounds is N sequential jobs.
-- **Experiments: any OpenAI-compatible endpoint** (e.g. LM Studio on the desktop) behind the same interface, so a
-  model can be tried before gpu-scheduler has an adapter for it.
+- **Experiments: any OpenAI-compatible endpoint**, so a model can be tried before gpu-scheduler has an adapter for it.
+  Built 2026-12-31 for replay only (§9.6). The running service talks to gpu-scheduler and nothing else.
 
 ### 9.2 Model profiles: swapping is a config change
+
+*Planned, not built (checked 2026-12-31).* What exists: one model and its fallback from the chart's `triage` values, the
+list a re-run can pick from (`triage.rerunModels`), and replay's `--model` and `--hosted`.
 
 Nothing in the operator names a model. Every call goes through a **profile**:
 
@@ -565,6 +568,27 @@ fix. After a few weeks of real incidents, that gives the same kind of bake-off a
 suggester tests: real cases, scored session by session. A replay can only request operations whose results were
 stored, which limits how far a different model can explore. Prompts carry a version (`prompt_version`), like
 qwen3vl's caption prompts.
+
+*As built:* incidents are named by id, and the command prints what happened then and now side by side; `--since`,
+`--session` and the diff don't exist.
+
+### 9.6 Hosted models (replay only)
+
+Added 2026-12-31 to find out whether a larger open model triages better before buying hardware to run one: renting the
+model by the token costs cents, and the same client works against our own vLLM or llama.cpp server later.
+
+- **Redaction is in the client, not before it.** `hosted.HostedModel.ask` is the only method that sends, and it
+  redacts every message, the later turns too. There is no switch to turn it off. Secrets become `[redacted]`;
+  addresses, e-mails, hex ids and listed names become numbered placeholders that hold for the whole run, so a model can
+  still see that two lines are about one machine. It prefers taking out too much.
+- **OpenRouter's privacy routing is in code** (`PRIVATE_ROUTING`: zero data retention, no data collection, only
+  providers that honour the JSON schema), so a setting can't drop it. If no provider qualifies the request is refused.
+- **The dry run covers all that can be sent**, not just the first prompt: each stored check the model could ask for,
+  and the remediation call. That is why `--hosted` refuses `--live`. The one thing it can't show is the model's own
+  words, which go back to it in the next turn and were written from redacted text.
+- **Limits.** Patterns miss secrets with no telling name or shape; the dry run lists what still looks random. They know
+  nothing of subject matter, so which incidents may go out at all is a person's choice.
+- **The live service stays local.** Sending alerts out as they happen would need that choice made by code.
 
 ## 10. UI and notifications
 

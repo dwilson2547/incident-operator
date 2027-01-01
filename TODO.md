@@ -2,6 +2,11 @@
 
 ## Next
 
+- [ ] **Hosted-model trial** (user, 2026-12-31). Replay past incidents through `qwen/qwen4-35b-a3b` and
+  `qwen/qwen3.8-flash-next` with `replay --hosted` (design §9.6) and compare with what the 9B said at the time. Decides
+  whether a bigger model is worth hosting, or buying hardware for. Waits on: the user reading the dry run, and an API
+  key.
+
 - [ ] **Stale CSI mount fix: watch its first real runs, then `auto`** (user, 2026-12-05). `restart-stale-volume-workload`
   stays at `approve` until he has seen it work a few times on real stale mounts; then build the `auto` level (design
   §7.1, phase 4: a proposal recorded as approved by "auto", the same pre-checks, limits, executor and post-checks)

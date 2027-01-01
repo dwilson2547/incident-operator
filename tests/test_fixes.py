@@ -329,8 +329,9 @@ def test_chart_generates_rbac_from_the_fix_files():
                          text=True, check=True).stdout
     roles = [d for d in out.split("\n---\n") if "kind: Role\n" in d and "incident-operator-fix-" in d]
     assert sorted((r.split("namespace: ")[1].split("\n")[0], "delete" in r, "create" in r) for r in roles) == [
-        ("gpu-scheduler", False, False), ("gyopart", False, False), ("gyopart", False, False), ("kube-system", True, False),
-        ("motorcycles", False, False), ("motorcycles", False, False), ("offsite-backup", False, True),
+        ("gpu-scheduler", False, False), ("gyopart", False, False), ("gyopart", False, False),
+        ("kube-system", True, False), ("motorcycles", False, False), ("motorcycles", False, False),
+        ("offsite-backup", False, True),
         ("postgres", False, True), ("private", False, False), ("secrets-backup", False, True)]
     assert all("verbs: [patch]" in r and "resources: [scrapejobs]" in r
                for r in roles if "namespace: gyopart" in r or "namespace: motorcycles" in r)
