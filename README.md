@@ -127,7 +127,8 @@ no key. It writes one file per incident, with everything a run could send:
 ```
 
 Read those files, then do the real run. It sends nothing for an incident whose text is no longer exactly what its file
-shows. The same review covers other models, and `--reasoning low|medium|high` lets the model think first:
+shows. The same review covers other models, and `--reasoning low|medium|high` lets the model think first. A model
+whose endpoints don't take a temperature (Mistral 5 Nano) needs `--temperature none`, or OpenRouter finds no provider:
 
 ```bash
 (set -a; . ./local.env; set +a; export GPU_SCHEDULER_TOKEN= HOSTED_API_KEY=...

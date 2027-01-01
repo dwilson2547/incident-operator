@@ -3,9 +3,12 @@
 ## Next
 
 - [ ] **Hosted-model trial** (user, 2026-12-31). Replay past incidents through `qwen/qwen4-35b-a3b` and
-  `qwen/qwen3.8-flash-next` with `replay --hosted` (design §9.6) and compare with what the 9B said at the time. Decides
+  `mistralai/mistral-5-nano` with `replay --hosted` (design §9.6) and compare with what the 9B said at the time. Decides
   whether a bigger model is worth hosting, or buying hardware for. Waits on: the user reading the dry run, and an API
-  key.
+  key. Checked against OpenRouter's API on 2027-01-01: both take a JSON schema and have zero-data-retention endpoints.
+  `qwen/qwen3.8-flash-next`, named here before, is not hosted there (404), and `qwen/qwen3.8-flash` has no
+  zero-data-retention endpoint, so our routing would refuse it. Mistral 5 Nano was the user's suggestion (2027-01-01);
+  its endpoint takes no temperature, so its run needs `--temperature none`.
 
 - [ ] **Stale CSI mount fix: watch its first real runs, then `auto`** (user, 2026-12-05). `restart-stale-volume-workload`
   stays at `approve` until he has seen it work a few times on real stale mounts; then build the `auto` level (design

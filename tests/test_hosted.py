@@ -101,6 +101,14 @@ def test_openrouter_is_always_asked_for_zero_retention():
     assert seen[0]["reasoning"] == {"effort": "high"} and seen[0]["max_tokens"] == 100 + hosted.REASONING_ROOM
 
 
+def test_the_temperature_can_be_left_out_for_a_model_that_takes_none(server):
+    server.replies = [reply("hi"), reply("hi")]
+    for temperature in (0.0, None):
+        model(server, temperature=temperature).ask(ASK, None, 100)
+    first, second = (json.loads(raw) for _, _, raw in server.requests)
+    assert first.pop("temperature") == 0.0 and second == first
+
+
 def test_busy_is_retried_as_asked_and_refusals_are_not(server):
     busy = {"error": {"code": 429, "message": "slow down"}}
     server.replies = [(429, {"retry-after": "7"}, busy), (502, {}, busy), reply("ok")]
@@ -257,6 +265,14 @@ def dry(incident, folder, *more) -> str:
 
 def reviewed(incident, folder, *more) -> int:
     return replay.main([str(incident), "--hosted", "qwen/test", "--reviewed", str(folder), *more])
+
+
+@needs_pg
+@pytest.mark.parametrize("flags, sent", [([], 0.0), (["--temperature", "0.6"], 0.6), (["--temperature", "none"], None)])
+def test_the_temperature_flag_reaches_the_request_and_not_the_review(incident, server, tmp_path, flags, sent):
+    dry(incident, tmp_path)
+    reviewed(incident, tmp_path, *flags)
+    assert server.requests and all(json.loads(raw).get("temperature") == sent for _, _, raw in server.requests)
 
 
 @needs_pg

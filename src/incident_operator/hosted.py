@@ -69,7 +69,7 @@ class HostedConfig:
     redact: list[str]                # names to take out besides what redact.py recognises (domains, people)
     max_cost_usd: float              # for the whole run, from the costs the API reports
     reasoning: str = "none"          # OpenRouter's effort: none | low | medium | high
-    temperature: float = 0.0         # as gpu-scheduler, which decodes greedily
+    temperature: float | None = 0.0  # 0 as gpu-scheduler, which decodes greedily; None leaves it out of the request
     timeout: float = 900.0
 
     @classmethod
@@ -120,8 +120,10 @@ class HostedModel:
         """The request exactly as sent, redacted."""
         thinking = self.cfg.reasoning != "none"
         body: dict[str, Any] = {
-            "model": self.cfg.model, "messages": self.redactor.messages(messages), "temperature": self.cfg.temperature,
+            "model": self.cfg.model, "messages": self.redactor.messages(messages),
             "max_tokens": max_new_tokens + (REASONING_ROOM if thinking else 0)}
+        if self.cfg.temperature is not None:
+            body["temperature"] = self.cfg.temperature
         if schema is not None:
             if not sendable_format(self.redactor, schema):
                 raise HostedError("the reply format names something that has to be redacted: not sent")

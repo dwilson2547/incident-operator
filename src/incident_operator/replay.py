@@ -208,7 +208,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--redact", metavar="NAME", action="append", default=[],
                     help="with --hosted: a name to take out besides HOSTED_REDACT's (repeatable)")
     ap.add_argument("--reasoning", choices=["none", "low", "medium", "high"], default="none", help="with --hosted")
-    ap.add_argument("--temperature", type=float, default=0.0, help="with --hosted (gpu-scheduler is always greedy)")
+    ap.add_argument("--temperature", type=lambda t: None if t == "none" else float(t), default=0.0, metavar="T|none",
+                    help="with --hosted: 0 unless given; none for a model that doesn't take one")
     ap.add_argument("--runbooks", default=str(CHART / "runbooks"))
     ap.add_argument("--operations", default=str(CHART / "operations"))
     ap.add_argument("--primer", default=str(CHART / "primer.md"))
