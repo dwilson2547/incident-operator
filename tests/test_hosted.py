@@ -11,8 +11,9 @@ from conftest import URL, needs_pg, sql
 from test_rerun import answered, done
 from test_runbooks import ADVICE, FINDINGS
 
-from incident_operator import hosted, replay
-from incident_operator.hosted import BudgetSpent, HostedConfig, HostedError, HostedModel
+from incident_operator import hosted, investigate, replay
+from incident_operator.hosted import BudgetSpent, HostedConfig, HostedError, HostedModel, Spending, sendable_format
+from incident_operator.library import Library
 from incident_operator.redact import Redactor
 from incident_operator.settings import Env
 
@@ -21,7 +22,7 @@ PASSWORD = "hunter2" * 2
 ASK = [{"role": "system", "content": "s"}, {"role": "user", "content": f"node 10.0.0.9 token={PASSWORD}"}]
 
 
-def reply(content, cost=0.001, **over) -> dict:
+def reply(content, cost: float | None = 0.001, **over) -> dict:
     usage = {"prompt_tokens": 10, "completion_tokens": 5, "cost": cost,
              "completion_tokens_details": {"reasoning_tokens": 2}}
     return {"model": "qwen/test", "provider": "Somewhere", "usage": usage,
@@ -66,7 +67,13 @@ def server(monkeypatch):
 def model(server, **over) -> HostedModel:
     cfg = HostedConfig(**{"url": f"http://127.0.0.1:{server.server_port}/v1", "api_key": "k", "model": "qwen/test",
                           "redact": [], "max_cost_usd": 1.0, "timeout": 5.0, **over})
-    return HostedModel(cfg, Redactor(cfg.redact))
+    return HostedModel(cfg, Redactor(cfg.redact), Spending(cfg.max_cost_usd))
+
+
+def openrouter(handler, **over) -> HostedModel:
+    """The client as it is for OpenRouter, which is told by its address, with `handler` in the network's place."""
+    cfg = HostedConfig("https://openrouter.ai/api/v1", "k", "m", [], 1.0, **over)
+    return HostedModel(cfg, Redactor(), Spending(1.0), httpx.MockTransport(handler))
 
 
 def test_answer_has_the_shape_of_a_scheduler_job_and_the_request_was_redacted(server):
@@ -75,7 +82,7 @@ def test_answer_has_the_shape_of_a_scheduler_job_and_the_request_was_redacted(se
     job = m.ask(ASK, SCHEMA, 100)
     assert (job["status"], job["ran_model"], job["worker"]) == ("done", "qwen/test", "Somewhere")
     assert job["result"]["json"] == {"a": "b"} and job["result"]["finish"] == "stop"
-    assert (job["result"]["output_tokens"], job["result"]["reasoning_tokens"], m.cost) == (5, 2, 0.001)
+    assert (job["result"]["output_tokens"], job["result"]["reasoning_tokens"], m.spending.cost) == (5, 2, 0.001)
     path, headers, raw = server.requests[0]
     assert path == "/v1/chat/completions" and headers["authorization"] == "Bearer k"
     assert "hunter2" not in raw and "10.0.0.9" not in raw and "[ip-1]" in raw
@@ -89,8 +96,7 @@ def test_openrouter_is_always_asked_for_zero_retention():
         seen.append(json.loads(request.content))
         return httpx.Response(200, json=reply("hi"))
 
-    cfg = HostedConfig("https://openrouter.ai/api/v1", "k", "m", [], 1.0, reasoning="high")
-    HostedModel(cfg, Redactor(), httpx.MockTransport(handler)).ask(ASK, None, 100)
+    openrouter(handler, reasoning="high").ask(ASK, None, 100)
     assert seen[0]["provider"] == {"zdr": True, "data_collection": "deny", "require_parameters": True}
     assert seen[0]["reasoning"] == {"effort": "high"} and seen[0]["max_tokens"] == 100 + hosted.REASONING_ROOM
 
@@ -120,7 +126,7 @@ def test_an_error_inside_a_200_is_an_error_and_its_cost_counts(server):
         m.ask(ASK, None, 10)
     with pytest.raises(HostedError, match="cut off"):
         m.ask(ASK, None, 10)
-    assert m.cost == 0.001
+    assert m.spending.cost == 0.001
 
 
 def test_unreachable_says_so(server):
@@ -138,6 +144,58 @@ def test_nothing_is_sent_once_the_limit_is_spent(server):
     assert len(server.requests) == 1
 
 
+def breaks(error):
+    def handler(request):
+        raise error
+    return handler
+
+
+@pytest.mark.parametrize("handler, why", [
+    (breaks(httpx.ReadTimeout("t")), "no answer within"), (breaks(httpx.ReadError("gone")), "the connection broke"),
+    (breaks(httpx.RemoteProtocolError("gone")), "the connection broke"),
+    (lambda r: httpx.Response(504, json={"error": {"message": "late"}}), "late"),
+    (lambda r: httpx.Response(200, text="<html>"), "wasn't JSON")])
+def test_an_answer_that_was_lost_is_not_asked_for_twice_and_ends_the_run(handler, why):
+    """It may have been billed, and nothing says how much: the limit can't be kept after it."""
+    asked = []
+    m = openrouter(lambda r: (asked.append(r), handler(r))[1])
+    with pytest.raises(HostedError, match=why) as e:
+        m.ask(ASK, None, 10)
+    assert not isinstance(e.value, BudgetSpent) and len(asked) == 1
+    with pytest.raises(BudgetSpent, match="is unknown"):
+        m.ask(ASK, None, 10)
+    assert len(asked) == 1
+
+
+def test_an_answer_without_a_cost_is_used_but_is_the_last_one(server):
+    no_cost = reply("ok", cost=None)
+    m = openrouter(lambda r: httpx.Response(200, json=no_cost))
+    assert m.ask(ASK, None, 10)["result"]["text"] == "ok"
+    with pytest.raises(BudgetSpent, match="without its cost"):
+        m.ask(ASK, None, 10)
+    server.replies, own = [no_cost, no_cost], model(server)       # our own server bills nobody
+    own.ask(ASK, None, 10)
+    assert own.ask(ASK, None, 10)["result"]["text"] == "ok"
+
+
+def test_a_reply_format_with_a_name_to_take_out_is_refused(server):
+    m = model(server, redact=["tower"])
+    with pytest.raises(HostedError, match="reply format"):
+        m.ask(ASK, {"type": "object", "properties": {"a": {"enum": ["tower-load"]}}}, 10)
+    assert server.requests == []
+
+
+def test_every_runbook_of_ours_has_a_reply_format_that_can_be_sent():
+    lib = Library(str(replay.CHART / "runbooks"), str(replay.CHART / "operations"))
+    lib.refresh()
+    assert lib.runbooks
+    for rb in lib.runbooks.values():
+        menu, _ = investigate.menu_text(rb, lib.operations)
+        fixes, _ = investigate.fixes_text(rb, lib.operations)
+        for schema in (investigate.investigation_schema(menu, final=False), investigate.advice_schema(fixes)):
+            assert sendable_format(Redactor(), schema), rb.name
+
+
 def test_a_dry_run_needs_no_key_and_a_real_one_does():
     env = Env({"HOSTED_URL": "http://x/v1/", "HOSTED_MAX_COST_USD": "1", "HOSTED_REDACT": "a, b"})
     cfg = HostedConfig.from_env(env, "m", sending=False)
@@ -146,8 +204,10 @@ def test_a_dry_run_needs_no_key_and_a_real_one_does():
     assert env.missing == ["HOSTED_API_KEY"]
 
 
-@pytest.mark.parametrize("args", [["1", "--dry-run", "d"], ["1", "--hosted", "m", "--live"],
-                                  ["1", "--hosted", "m", "--model", "n"]])
+@pytest.mark.parametrize("args", [["1", "--dry-run", "d"], ["1", "--reviewed", "d"], ["1", "--redact", "n"],
+                                  ["1", "--hosted", "m"], ["1", "--hosted", "m", "--dry-run", "d", "--reviewed", "d"],
+                                  ["1", "--hosted", "m", "--reviewed", "d", "--live"],
+                                  ["1", "--hosted", "m", "--dry-run", "d", "--model", "n"]])
 def test_combinations_that_would_send_something_unread_are_refused(args):
     with pytest.raises(SystemExit):
         replay.main(args)
@@ -190,27 +250,66 @@ def test_dry_run_sends_nothing_and_shows_all_a_run_could_send(incident, server, 
     assert "secret" in capsys.readouterr().out
 
 
+def dry(incident, folder, *more) -> str:
+    replay.main([str(incident), "--hosted", "qwen/test", "--dry-run", str(folder), *more])
+    return (folder / f"incident-{incident}.txt").read_text()
+
+
+def reviewed(incident, folder, *more) -> int:
+    return replay.main([str(incident), "--hosted", "qwen/test", "--reviewed", str(folder), *more])
+
+
 @needs_pg
 def test_hosted_run_sends_only_what_the_dry_run_showed(incident, server, tmp_path, capsys):
-    replay.main([str(incident), "--hosted", "qwen/test", "--dry-run", str(tmp_path)])
-    shown = (tmp_path / f"incident-{incident}.txt").read_text()
+    shown = dry(incident, tmp_path)
     menu = [line.removeprefix("##### if it asks for ") for line in shown.splitlines()
             if line.startswith("##### if it asks for ")]
     ask = {"action": "request", "requests": menu[:1], "reason": "more", "findings": FINDINGS}
     server.replies = [reply(json.dumps(ask)), reply(json.dumps(done(FINDINGS))), reply(json.dumps(ADVICE))]
-    assert replay.main([str(incident), "--hosted", "qwen/test"]) == 0
-    sent = [json.loads(raw)["messages"] for _, _, raw in server.requests]
+    assert reviewed(incident, tmp_path) == 0
+    sent = [json.loads(raw) for _, _, raw in server.requests]
     assert len(sent) == 3 and all(no_secrets(raw) for _, _, raw in server.requests)
-    assert all(m["content"] in shown for m in sent[0])
-    results = sent[1][-1]["content"].removeprefix("Results:\n\n").rsplit("\n\n", 1)[0]
+    assert all(m["content"] in shown for m in sent[0]["messages"])
+    results = sent[1]["messages"][-1]["content"].removeprefix("Results:\n\n").rsplit("\n\n", 1)[0]
     assert results in shown
+    for body in (sent[0], sent[2]):
+        assert json.dumps(body["response_format"]["json_schema"]["schema"], ensure_ascii=False) in shown
     out = capsys.readouterr().out
     assert FINDINGS["summary"] in out and "3 calls to qwen/test, $0.0030" in out
 
 
 @needs_pg
-def test_hosted_run_stops_at_the_limit_and_says_so(incident, server, capsys, monkeypatch):
+def test_a_secret_that_the_budget_cuts_in_two_is_gone_before_the_cut(incident, server, store, tmp_path, monkeypatch):
+    """Cut first, `"password": "hun` has no closing quote and, asked for next to another check, is cut elsewhere than
+    the dry run shows."""
+    monkeypatch.setattr(investigate, "REQUESTED_CHARS", 400)
+    sql(store, "UPDATE evidence SET content = %s WHERE incident_id = %s",
+        ("x" * 50 + f' {{"db": {{"password": "{PASSWORD * 40}"}}}} after', incident))
+    shown = dry(incident, tmp_path)
+    menu = [line.removeprefix("##### if it asks for ") for line in shown.splitlines()
+            if line.startswith("##### if it asks for ")]
+    ask = {"action": "request", "requests": menu[:3], "reason": "more", "findings": FINDINGS}
+    server.replies = [reply(json.dumps(ask)), reply(json.dumps(done(FINDINGS))), reply(json.dumps(ADVICE))]
+    assert reviewed(incident, tmp_path) == 0
+    assert "hunter2" not in shown and all("hunter2" not in raw for _, _, raw in server.requests)
+    assert len(server.requests) == 3
+
+
+@needs_pg
+def test_nothing_is_sent_that_was_not_reviewed(incident, server, store, tmp_path, capsys):
+    assert reviewed(incident, tmp_path) == 1                                  # no dry run at all
+    assert "make a dry run" in capsys.readouterr().out
+    dry(incident, tmp_path)
+    assert reviewed(incident, tmp_path, "--redact", "login") == 1             # another list of names
+    sql(store, "UPDATE evidence SET content = content || ' and more' WHERE incident_id = %s", (incident,))
+    assert reviewed(incident, tmp_path) == 1                                  # new evidence
+    assert "no longer what" in capsys.readouterr().out and server.requests == []
+
+
+@needs_pg
+def test_hosted_run_stops_at_the_limit_and_says_so(incident, server, tmp_path, capsys, monkeypatch):
+    dry(incident, tmp_path)
     monkeypatch.setenv("HOSTED_MAX_COST_USD", "0.001")
     server.replies = [reply(json.dumps(done(FINDINGS)))]
-    assert replay.main([str(incident), "--hosted", "qwen/test"]) == 1
+    assert reviewed(incident, tmp_path) == 1
     assert "stopped before" in capsys.readouterr().out and len(server.requests) == 1

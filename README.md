@@ -118,20 +118,28 @@ the live cluster):
 never proposes or runs a fix.
 
 `--hosted MODEL` asks a model on OpenRouter (or any OpenAI-compatible server, `HOSTED_URL`) instead of gpu-scheduler.
-Only replay can do this; the running service never sends anything out. Read a dry run first:
+Only replay can do this; the running service never sends anything out. First a dry run, which sends nothing and needs
+no key. It writes one file per incident, with everything a run could send:
 
 ```bash
 (set -a; . ./local.env; set +a; export GPU_SCHEDULER_TOKEN=          # DATABASE_URL pointed at a port-forward
- R=".venv/bin/python -m incident_operator replay 12 15 --hosted qwen/qwen4-35b-a3b"
- $R --dry-run /tmp/io-review      # sends nothing, needs no key: one file per incident with all a run could send
- HOSTED_API_KEY=... $R)           # the real run; --reasoning low|medium|high lets the model think first
+ .venv/bin/python -m incident_operator replay 12 15 --hosted qwen/qwen4-35b-a3b --dry-run /tmp/io-review)
 ```
 
-Secrets and identifiers (addresses, e-mails, the names in `HOSTED_REDACT`) are taken out of everything sent
-(`redact.py`), OpenRouter is always told zero data retention and no training, and the run stops at
-`HOSTED_MAX_COST_USD`. The patterns can't know every secret, and they don't judge subject matter: an incident whose
-topic is private has to be left out by hand. Its name can also show up in another incident's "other alerts" block, so
-add such names to `HOSTED_REDACT` in your shell. Design §9.6.
+Read those files, then do the real run. It sends nothing for an incident whose text is no longer exactly what its file
+shows. The same review covers other models, and `--reasoning low|medium|high` lets the model think first:
+
+```bash
+(set -a; . ./local.env; set +a; export GPU_SCHEDULER_TOKEN= HOSTED_API_KEY=...
+ .venv/bin/python -m incident_operator replay 12 15 --hosted qwen/qwen4-35b-a3b --reviewed /tmp/io-review)
+```
+
+Secrets and identifiers (addresses, e-mails, photo and document names, the names in `HOSTED_REDACT`) are taken out of
+everything sent (`redact.py`), and OpenRouter is always told zero data retention and no training. The run stops at
+`HOSTED_MAX_COST_USD`, and also when an answer is lost that may have been billed. The patterns can't know every secret,
+and they don't judge subject matter: an incident whose topic is private, or whose logs name people, has to be left out
+by hand. Its name can also show up in another incident's "other alerts" block: add `--redact NAME` to both runs.
+Design §9.6.
 
 ## Without a runbook (phase 1)
 

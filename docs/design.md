@@ -577,17 +577,27 @@ qwen3vl's caption prompts.
 Added 2026-12-31 to find out whether a larger open model triages better before buying hardware to run one: renting the
 model by the token costs cents, and the same client works against our own vLLM or llama.cpp server later.
 
-- **Redaction is in the client, not before it.** `hosted.HostedModel.ask` is the only method that sends, and it
-  redacts every message, the later turns too. There is no switch to turn it off. Secrets become `[redacted]`;
-  addresses, e-mails, hex ids and listed names become numbered placeholders that hold for the whole run, so a model can
-  still see that two lines are about one machine. It prefers taking out too much.
+- **Redaction is in the client, and before any cut.** `hosted.HostedModel.ask` is the only method that sends, and it
+  redacts every message, the later turns too; there is no switch to turn it off. Stored results are also redacted before
+  a prompt's budget cuts them, because a secret cut in two loses what it is recognised by. Secrets become `[redacted]`;
+  addresses, e-mails, hex ids, photo and document paths and listed names become numbered placeholders that hold for the
+  whole incident, so a model can still see that two lines are about one machine. It prefers taking out too much.
+- **Names decide, then the whole value goes** (`redact.py`). The first version matched name and value with one pattern
+  each way of writing them; a review found it left JSON lists, escaped quotes, cut-off strings and `SECRET_KEY_BASE`-like
+  names in place. Now a name is judged by its words and the value is read by a small scanner.
 - **OpenRouter's privacy routing is in code** (`PRIVATE_ROUTING`: zero data retention, no data collection, only
   providers that honour the JSON schema), so a setting can't drop it. If no provider qualifies the request is refused.
-- **The dry run covers all that can be sent**, not just the first prompt: each stored check the model could ask for,
-  and the remediation call. That is why `--hosted` refuses `--live`. The one thing it can't show is the model's own
-  words, which go back to it in the next turn and were written from redacted text.
+- **What was read is what is sent.** The dry run writes all that can be sent, not just the first prompt: each stored
+  check the model could ask for, the remediation call, and the reply formats. The real run (`--reviewed`) works the same
+  text out again and refuses an incident whose file is missing or differs by a byte. That is also why `--hosted` refuses
+  `--live`. The one thing a dry run can't show is the model's own words, which go back to it in the next turn and were
+  written from redacted text.
+- **The spending limit ends the run when it can't be kept.** Only requests that were turned away or never arrived are
+  tried again. After a timeout or a broken connection OpenRouter may have billed an answer nobody saw, so the run stops.
 - **Limits.** Patterns miss secrets with no telling name or shape; the dry run lists what still looks random. They know
-  nothing of subject matter, so which incidents may go out at all is a person's choice.
+  nothing of people or subject matter: the first dry run on real incidents turned up a backup log that listed family
+  photos in folders named after people. Paths of photos and documents go now, but which incidents may go out at all is
+  a person's choice.
 - **The live service stays local.** Sending alerts out as they happen would need that choice made by code.
 
 ## 10. UI and notifications
