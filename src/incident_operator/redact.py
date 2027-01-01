@@ -195,6 +195,12 @@ def _random(token: str) -> bool:
             and not _ORDINARY.fullmatch(token))
 
 
+def _longest_first(values: Iterable[str]) -> list[str]:
+    """So that one inside another doesn't break it up. Equal lengths go by alphabet: a set's own order changes from one
+    process to the next, and with it the placeholders' numbers, which a reviewed run has to repeat."""
+    return sorted({v for v in values if v}, key=lambda v: (-len(v), v))
+
+
 def known_secrets(environ: Mapping[str, str]) -> list[str]:
     """This process's own credentials, which evidence could quote back: every variable named like one, and the
     passwords inside URLs, as written and decoded. Short values are left out: blanking every "dev" in a log would only
@@ -206,15 +212,14 @@ def known_secrets(environ: Mapping[str, str]) -> list[str]:
         for m in _URL_LOGIN.finditer(value):
             password = m[0][len(m[1]):-1].partition(":")[2]
             found += [password, unquote(password)]
-    return sorted({v for v in found if len(v) >= 8}, key=len, reverse=True)
+    return _longest_first(v for v in found if len(v) >= 8)
 
 
 class Redactor:
     """One per incident: a placeholder means the same thing in every prompt about it. `counts` is what was taken out."""
 
     def __init__(self, names: Iterable[str] = (), secrets: Iterable[str] = ()):
-        self.names = sorted({n for n in names if n}, key=len, reverse=True)
-        self.secrets = [s for s in secrets if s]
+        self.names, self.secrets = _longest_first(names), _longest_first(secrets)
         self.counts: Counter[str] = Counter()
         self._seen: dict[tuple[str, str], str] = {}
 

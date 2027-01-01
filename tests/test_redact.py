@@ -1,6 +1,9 @@
 """What must not leave the house, in the forms logs and Kubernetes objects carry it, and what triage needs kept."""
+import os
 import random
 import string
+import subprocess
+import sys
 import time
 
 import pytest
@@ -158,6 +161,15 @@ def test_photos_and_documents_lose_their_path(line, out):
 def test_what_triage_reads_stays(line):
     r = Redactor()
     assert r.text(line) == line and not r.counts
+
+
+def test_numbers_are_the_same_in_every_process():
+    """The real run repeats the dry run's text in a process of its own, where a set of strings has another order."""
+    code = ("from incident_operator.redact import Redactor; names = {'daniel', 'megas4', 'abcdef', 'zzzzzz'};"
+            "print(Redactor(names).text('zzzzzz daniel megas4 abcdef'))")
+    out = {subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONHASHSEED": str(seed)},
+                          capture_output=True, text=True, check=True).stdout for seed in range(6)}
+    assert out == {"[name-4] [name-2] [name-3] [name-1]\n"}
 
 
 def test_redacting_twice_changes_nothing():
